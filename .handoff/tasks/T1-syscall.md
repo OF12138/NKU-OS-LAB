@@ -1,5 +1,5 @@
 # T1 功能模块一：用户态系统调用
-- 负责人：lyp    DDL：11-28    状态：待开始    依赖：T0
+- 负责人：lyp    DDL：12-02    状态：待开始    依赖：T0
 - 主要文件：code/kern/trap/trap.c, code/kern/syscall/syscall.c, report/sections/T1-*
 
 ## 要求

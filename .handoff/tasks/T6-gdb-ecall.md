@@ -1,5 +1,5 @@
 # T6 分支任务：双 gdb 观察 ecall 与 sret
-- 负责人：lyp    DDL：12-02    状态：待开始    依赖：T1（需要能跑通用户程序的系统调用）
+- 负责人：lyp    DDL：12-05    状态：待开始    依赖：T1（需要能跑通用户程序的系统调用）
 - 主要文件：report/sections/T6-*, report/images/T6-*
 
 ## 要求

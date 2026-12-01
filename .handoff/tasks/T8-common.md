@@ -1,5 +1,5 @@
 # T8 公共章节；Challenge 2：用户程序何时加载
-- 负责人：nagilix    DDL：12-04    状态：待开始    依赖：测试截图依赖 T1～T4
+- 负责人：nagilix    DDL：12-05    状态：待开始    依赖：测试截图依赖 T1～T4
 - 主要文件：report/sections/T8-*, report/images/T8-*
 
 ## 要求

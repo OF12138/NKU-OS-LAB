@@ -1,5 +1,5 @@
 # T4 功能模块四：do_exit、do_yield、do_kill
-- 负责人：lyp    DDL：11-30    状态：待开始    依赖：T0；与 T2 的 do_wait 配合
+- 负责人：lyp    DDL：12-04    状态：待开始    依赖：T0；与 T2 的 do_wait 配合
 - 主要文件：code/kern/process/proc.c, report/sections/T4-*
 
 ## 要求

@@ -1,5 +1,5 @@
 # T2 功能模块二：创建加载第一个用户进程
-- 负责人：openfar    DDL：11-29    状态：待开始    依赖：T0
+- 负责人：openfar    DDL：12-03    状态：待开始    依赖：T0
 - 主要文件：code/kern/process/proc.c, report/sections/T2-*
 
 ## 要求

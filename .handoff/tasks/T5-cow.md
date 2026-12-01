@@ -1,5 +1,5 @@
 # T5 Challenge 1：Copy on Write 与 Dirty COW
-- 负责人：openfar    DDL：12-03    状态：待开始    依赖：T3
+- 负责人：openfar    DDL：12-05    状态：待开始    依赖：T3
 - 主要文件：code/kern/mm/*, code/kern/trap/trap.c, code/user/*, report/sections/T5-*
 
 ## 要求
