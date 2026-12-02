@@ -26,3 +26,5 @@
 - forktest 卡在空闲页断言 → 用 exit/yield/badarg 的前后页数确认 fork 路径无泄漏，问题在 SLOB 缓存（见 T2）。
 
 ## 留言
+
+- [lyp 12-02] T4 本地完成 do_exit/do_yield/do_kill 核查，proc.c 仅涉及 T4 区域，新增摘下子链头后新头 yptr 清空；与 do_wait 的 WT_CHILD/PF_EXITING/僵尸回收约定一致。make grade 130/130；未提交推送，详见 T4 任务。

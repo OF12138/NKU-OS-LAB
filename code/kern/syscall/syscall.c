@@ -81,10 +81,38 @@ sys_putc(uint64_t arg[]) {
     return 0;
 }
 
-// sys_pgdir()：本意是打印当前页表（print_pgdir），但 lab5 框架的 pmm.c 没有提供 print_pgdir 的定义，
-// 这里只返回 0（pgdir 测例只检查用户程序自己的输出）
+//lab5 function1 2414099
+// Sv39 页表只读遍历：R/W/X 非零即叶子（也包含大页），否则进入下一级。
+// 只访问内核维护的有效页表，不分配页、不改变映射；高地址按 bit 38 符号扩展。
+static void
+print_pgdir_level(pde_t *table, int level, uintptr_t base) {
+    for (size_t i = 0; i < NPDEENTRY; i++) {
+        pte_t entry = table[i];
+        if (!(entry & PTE_V)) {
+            continue;
+        }
+        uintptr_t va = base | ((uintptr_t)i << (PGSHIFT + 9 * level));
+        if (entry & (PTE_R | PTE_W | PTE_X)) {
+            uintptr_t canonical = va;
+            if (va & ((uintptr_t)1 << 38)) {
+                canonical |= ~(((uintptr_t)1 << 39) - 1);
+            }
+            cprintf("  L%d va=%016lx pa=%016lx size=%08lx %c%c%c%c\n",
+                    level, (unsigned long)canonical, (unsigned long)PTE_ADDR(entry),
+                    (unsigned long)((uintptr_t)1 << (PGSHIFT + 9 * level)),
+                    entry & PTE_U ? 'u' : 's', entry & PTE_R ? 'r' : '-',
+                    entry & PTE_W ? 'w' : '-', entry & PTE_X ? 'x' : '-');
+        } else if (level > 0) {
+            print_pgdir_level((pde_t *)KADDR(PTE_ADDR(entry)), level - 1, va);
+        }
+    }
+}
+
+// sys_pgdir()：输出当前进程的实际映射及权限；框架没有 print_pgdir 的定义。
 static int
 sys_pgdir(uint64_t arg[]) {
+    cprintf("pgdir: pid=%d root=%016lx\n", current->pid, (unsigned long)current->pgdir);
+    print_pgdir_level((pde_t *)KADDR(current->pgdir), 2, 0);
     return 0;
 }
 

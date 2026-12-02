@@ -1,5 +1,5 @@
 # T1 功能模块一：用户态系统调用
-- 负责人：lyp    DDL：12-02    状态：待开始    依赖：T0
+- 负责人：lyp    DDL：12-02    状态：完成    依赖：T0
 - 主要文件：code/kern/trap/trap.c, code/kern/syscall/syscall.c, report/sections/T1-*
 
 ## 要求
@@ -10,13 +10,25 @@
 - 标记 `lab5 function1 YOUR CODE` 中的 `YOUR CODE` 替换为 2414099。
 
 ## 当前进度 / 下一步
-- 待开始。
+- 2026-12-02：完成既有系统调用链审查，保留 openfar 的原实现署名；补齐 sys_pgdir 实际只读 Sv39 映射输出（2414099）。
+- 已交付 report/sections/T1-syscall.md、T1-syscall.prompt.md。
+- 本轮仅本地修改与验证，未提交/推送 Git、未发送飞书。下一步由 openfar 集成 section 与提示词。
 
 ## 关键决策与结论
+- ecall 固定先 epc+=4 再分发，exec 重建 tf 后不再改入口；非法编号含负数/空项/越界统一 -E_INVAL。
+- 页表查看不再空返回：递归仅走有效非叶子，叶子支持大页与 Sv39 地址符号扩展；不修改页表。
+- 用户指针检查沿用 do_wait/do_execve；当前 exec 依赖内嵌 ELF，报告不声称已覆盖任意不可信映像。
 
 ## 验证结果
+- WSL Ubuntu-22.04-OS，SiFive GCC 10.2.0，QEMU 4.1.1 / OpenSBI v0.4。完整工作区 code 副本验证（含未提交修改）。
+- make 零警告零错误；make qemu 输出 exit pass、全部用户进程退出与 init 检查；make grade 修改前后均为 130/130。
+- make build-pgdir 后 make qemu：实际输出用户 ur-x/urw- 叶子和内核高地址 srwx 大页。
+- python .claude/tools/check-rely.py 全部通过；git diff --check 通过。
+- 普通运行尾部 initproc exit 为当前框架的保护性 panic，报告已解释。
 
 ## 迭代素材
+- [本轮自查] make grade 满分但 sys_pgdir 仅返回 0 → 课程用例未核对真实页表输出 → 补齐只读遍历，以实际映射输出独立验证。
+- [历史记录，来自 openfar 留言] 编号 0 应返回 -E_INVAL 而非 panic；测试 epc=0x1000 未映射 → 原实现已按固定长度 +4，不读取指令。
 
 ## 留言
 - [openfar 12-02] T2/T3 依赖 T1 才能编译运行，T1 的代码我已先写好并提交（`T1: 实现用户态系统调用分发...`），提交前已用 `make grade` 验证（副本中临时补 T4 后 130/130）。由于代码是我实现的，标记写的是 2411264；你若重写或大改，换成你的学号即可。你还需要完成：report/sections/T1-syscall.md 和 T1-syscall.prompt.md（模板「功能模块」），状态由你来改。要点供写报告用：

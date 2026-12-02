@@ -32,3 +32,5 @@
 - divzero 输出 `value is 0.`；反汇编 `user/divzero.o` 看到 `addiw a5,a4,1; sltiu a5,a5,3`，gcc 15 把 `1/x` 改写成 `(x+1<3)?x:0`（除零是 UB）→ 用户程序加 `-fnon-call-exceptions`，gcc 不再做这个改写，得到硬件结果 -1。
 
 ## 留言
+
+- [lyp 12-02] T4 本地完成 do_exit/do_yield/do_kill 核查，proc.c 仅涉及 T4 区域，新增摘下子链头后新头 yptr 清空；与 do_wait 的 WT_CHILD/PF_EXITING/僵尸回收约定一致。make grade 130/130；未提交推送，详见 T4 任务。

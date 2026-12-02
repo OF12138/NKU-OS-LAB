@@ -776,18 +776,148 @@ bad_fork_cleanup_proc:
 }
 
 
+//lab5 function4 2414099
 // do_exit - called by sys_exit
 //   1. call exit_mmap & put_pgdir & mm_destroy to free the almost all memory space of process
 //   2. set process' state as PROC_ZOMBIE, then call wakeup_proc(parent) to ask parent reclaim itself.
 //   3. call scheduler to switch to other process
-// 【lab4 只是占位】本 lab 的内核线程都不会退出，真正的进程退出逻辑到 lab5 才实现。
-// 若某个线程的 fn 返回，kernel_thread_entry 会调用到这里，直接 panic。
+// 【lab5】在 lab4 的 panic 占位基础上实现进程退出。
+/*
+do_exit - 结束当前进程（sys_exit、用户态异常被杀、被 kill 后返回用户态前、kernel_thread 的 fn 返回时调用），不返回。
+  1) idleproc、initproc 不允许退出：前者是调度的保底，后者负责回收所有孤儿，它们退出说明系统出了问题，直接 panic；
+  2) 先释放用户地址空间（在变成僵尸之前完成）：马上要释放当前页表，所以先把 satp 切回内核页表 boot_pgdir；
+     mm 可能被 CLONE_VM 的多个进程共享，共享计数减到 0 才真正 exit_mmap（释放映射的页和页表页）、
+     put_pgdir（释放页目录）、mm_destroy（释放 vma 和 mm 本身）；然后 current->mm = NULL；
+  3) 关中断，在同一个临界区里完成所有状态和关系的更新：
+       - 置 PROC_ZOMBIE、写 exit_code，并置 PF_EXITING（表示“已在退出中”，do_kill 据此不再重复处理）；
+       - 父进程正在 do_wait 中等待子进程（wait_state == WT_CHILD）时唤醒它，由它来回收本进程；
+       - 把自己的所有子进程过继给 initproc（维护 parent、cptr、optr、yptr），否则它们退出后无人回收；
+         过继过去的子进程若已是僵尸、且 initproc 正在等待，也要唤醒 initproc；
+  4) schedule() 切走，僵尸进程不会再被调度，所以不会返回。
+内核栈和 PCB 此时还在使用（schedule 就运行在这个内核栈上），只能由父进程在 do_wait 中释放。
+与 do_wait 的约定：do_wait 只回收 PROC_ZOMBIE 的子进程，睡眠时设 wait_state = WT_CHILD；wakeup_proc 会清零 wait_state。
+*/
 int do_exit(int error_code)
 {
-    panic("process exit!!.\n");
+    if (current == idleproc)
+    {
+        panic("idleproc exit.\n");
+    }
+    if (current == initproc)
+    {
+        panic("initproc exit.\n");
+    }
+
+    // 2) 释放用户地址空间（内核线程 mm 为 NULL，跳过）
+    struct mm_struct *mm = current->mm;
+    if (mm != NULL)
+    {
+        lsatp(boot_pgdir_pa); // 先离开即将被释放的页表
+        flush_tlb();
+        if (mm_count_dec(mm) == 0)
+        {
+            exit_mmap(mm);
+            put_pgdir(mm);
+            mm_destroy(mm);
+        }
+        current->mm = NULL;
+        current->pgdir = boot_pgdir_pa;
+    }
+
+    // 3) 状态转换、唤醒父进程、过继子进程：放在同一个关中断的临界区内，不留下“半更新”的状态
+    bool intr_flag;
+    struct proc_struct *proc;
+    local_intr_save(intr_flag);
+    {
+        current->state = PROC_ZOMBIE;
+        current->exit_code = error_code;
+        current->flags |= PF_EXITING;
+
+        proc = current->parent;
+        if (proc->wait_state == WT_CHILD)
+        {
+            wakeup_proc(proc);
+        }
+
+        // 每次摘下子进程链表头（最年轻的子进程 cptr），头插到 initproc 的子进程链上
+        while (current->cptr != NULL)
+        {
+            proc = current->cptr;
+            current->cptr = proc->optr;
+            if (current->cptr != NULL)
+            {
+                current->cptr->yptr = NULL; // 摘下头节点后，剩余子链的头没有更年轻的兄弟
+            }
+
+            proc->yptr = NULL;
+            if ((proc->optr = initproc->cptr) != NULL)
+            {
+                initproc->cptr->yptr = proc;
+            }
+            proc->parent = initproc;
+            initproc->cptr = proc;
+            if (proc->state == PROC_ZOMBIE && initproc->wait_state == WT_CHILD)
+            {
+                wakeup_proc(initproc); // wakeup_proc 会清零 wait_state，所以同一个 initproc 不会被重复唤醒
+            }
+        }
+    }
+    local_intr_restore(intr_flag);
+
+    // 4) 切到其他进程；僵尸进程不会再被选中
+    schedule();
+    panic("do_exit will not return!! %d.\n", current->pid);
 }
 
-//lab5 function4 YOUR CODE
+/*
+do_yield - 当前进程主动让出 CPU（sys_yield 调用）。
+这里只置 need_resched，不直接调用 schedule()：系统调用处理完、trap() 准备返回用户态时会检查 need_resched
+并调用 schedule()，与时钟中断的抢占走同一个调度点；当前进程仍是 PROC_RUNNABLE，之后还会被轮转调度回来。
+总是返回 0。
+*/
+int do_yield(void)
+{
+    current->need_resched = 1;
+    return 0;
+}
+
+/*
+do_kill - 请求结束进程 pid（sys_kill 调用）。不在这里直接回收目标进程（它可能正在运行或持有资源），
+而是给它打上 PF_EXITING 标记，由它自己在合适的时机调用 do_exit(-E_KILLED)：
+  - 目标在用户态运行或就绪：下一次 trap（时钟中断、系统调用）返回用户态前，trap() 看到 PF_EXITING 就退出；
+  - 目标正在 do_wait 中睡眠（wait_state 带 WT_INTERRUPTED，可被打断）：wakeup_proc 叫醒它，
+    do_wait 醒来后检查到 PF_EXITING，调用 do_exit。
+返回值：成功 0；找不到该进程（包括 pid 非法，例如 -1）或目标是 idleproc/initproc 返回 -E_INVAL；
+目标已经在退出中（已被 kill 过，或已调用 do_exit 成为僵尸）返回 -E_KILLED。
+检查标志、置标志和唤醒在同一个关中断的临界区内完成。
+*/
+int do_kill(int pid)
+{
+    struct proc_struct *proc;
+    int ret = -E_INVAL;
+    bool intr_flag;
+    local_intr_save(intr_flag);
+    {
+        if ((proc = find_proc(pid)) != NULL && proc != idleproc && proc != initproc)
+        {
+            if (!(proc->flags & PF_EXITING))
+            {
+                proc->flags |= PF_EXITING;
+                if (proc->wait_state & WT_INTERRUPTED)
+                {
+                    wakeup_proc(proc);
+                }
+                ret = 0;
+            }
+            else
+            {
+                ret = -E_KILLED;
+            }
+        }
+    }
+    local_intr_restore(intr_flag);
+    return ret;
+}
 
 
 #define __KERNEL_EXECVE(name, binary, size) ({           \
