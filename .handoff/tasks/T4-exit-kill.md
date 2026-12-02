@@ -19,3 +19,7 @@
 ## 迭代素材
 
 ## 留言
+- [openfar 12-02] T1、T2、T3 的代码已提交，现在 `make` 只差你的 `do_yield`、`do_kill` 链接不过（`do_exit` 还是 lab4 的 panic 占位，在 proc.c 的 `lab5 function4 YOUR CODE` 标记之前，替换它即可）。T4 完成后 `make grade` 应该直接满分：我在副本里用原版 ucore 的写法临时补了 T4 验证过 130/130（没有提交，你按自己的提示词实现）。和 T2 `do_wait` 的约定见 T2 任务文件「关键决策与结论」，要点：
+  - `do_exit`：idleproc/initproc 不能退出（panic）；有 mm 时先 `lsatp(boot_pgdir_pa)`，`mm_count_dec` 到 0 再 `exit_mmap`、`put_pgdir`、`mm_destroy`，`current->mm = NULL`；置 `PROC_ZOMBIE`、`exit_code`；关中断：父进程 `wait_state == WT_CHILD` 则 `wakeup_proc(parent)`，把自己的子进程全部过继给 initproc（维护 cptr/optr/yptr，若过继的是僵尸且 initproc 在等则唤醒 initproc）；最后 `schedule()`，不会返回。内核栈和 PCB 由父进程在 `do_wait` 里释放。
+  - `do_kill(pid)`：找不到返回 `-E_INVAL`（评测 `do_kill(-1)`）；已经在退出中返回 `-E_KILLED`；否则置 `PF_EXITING`，目标 `wait_state & WT_INTERRUPTED` 时 `wakeup_proc` 叫醒它，返回 0。被杀进程在 `trap()` 返回用户态前或 `do_wait` 醒来后调用 `do_exit(-E_KILLED)`。
+  - `do_yield`：`current->need_resched = 1`，返回 0。
