@@ -12,9 +12,9 @@
 
 #### （1）编译链接期：用户 ELF 作为原始字节流嵌入内核 `.data` 段
 
-首先，`code/Makefile:183-194` 中的 `uprog_ld` 规则将 `code/user/*.c`（如 `exit.c`、`hello.c`、`forktest.c` 等 13 个测试程序）与用户态库 `UOBJS`（含入口汇编 `code/user/libs/initcode.S:1-6` 的 `_start` 和 `code/user/libs/umain.c:5-9` 的 `umain`）按照用户链接脚本 `code/tools/user.ld:4-38`（入口 `_start`，起始虚拟地址 `0x800020`）独立编译链接，生成完整的 64 位 RISC-V ELF 可执行文件 `obj/__user_<prog>.out`。
+首先，`code/Makefile:187-196` 中的 `uprog_ld` 规则将 `code/user/*.c`（如 `exit.c`、`hello.c`、`forktest.c` 等 13 个测试程序）与用户态库 `UOBJS`（含入口汇编 `code/user/libs/initcode.S:1-6` 的 `_start` 和 `code/user/libs/umain.c:5-9` 的 `umain`）按照用户链接脚本 `code/tools/user.ld:4-38`（入口 `_start`，起始虚拟地址 `0x800020`）独立编译链接，生成完整的 64 位 RISC-V ELF 可执行文件 `obj/__user_<prog>.out`。
 
-随后，在 `code/Makefile:246-248` 链接生成内核 ELF 文件 `bin/kernel` 时，链接器通过 `--format=binary` 切换输入解析模式：
+随后，在 `code/Makefile:250-252` 链接生成内核 ELF 文件 `bin/kernel` 时，链接器通过 `--format=binary` 切换输入解析模式：
 
 ```makefile
 $(V)$(LD) $(LDFLAGS) -T tools/kernel.ld -o $@ $(KOBJS) --format=binary $(USER_BINS) --format=default
@@ -26,11 +26,11 @@ $(V)$(LD) $(LDFLAGS) -T tools/kernel.ld -o $@ $(KOBJS) --format=binary $(USER_BI
 - `_binary_obj___user_<prog>_out_end`：该字节流的结束虚拟地址；
 - `_binary_obj___user_<prog>_out_size`：伪符号，其符号地址数值等于该用户 ELF 文件的字节长度。
 
-配合 `code/Makefile:89` 的 `--gc-sections` 选项与 `code/Makefile:343-345` 的 `build-%` 规则（传入 `-DTESTSTART=_binary_obj___user_<prog>_out_start`），链接器会保留被 `user_main` 实际引用的用户程序二进制段，再经 `code/Makefile:265-266` 的 `objcopy --strip-all -O binary` 生成裸二进制镜像 `bin/ucore.img`。
+配合 `code/Makefile:89` 的 `--gc-sections` 选项与 `code/Makefile:347-348` 的 `build-%` 规则（传入 `-DTESTSTART=_binary_obj___user_<prog>_out_start`），链接器会保留被 `user_main` 实际引用的用户程序二进制段，再经 `code/Makefile:269-270` 的 `objcopy --strip-all -O binary` 生成裸二进制镜像 `bin/ucore.img`。
 
 #### （2）QEMU 启动期：随内核镜像一次性预先载入物理内存 `0x80200000`
 
-执行 `make qemu`（`code/Makefile:306-312`）或自动化评测 `code/tools/grade.sh:315` 时，QEMU 启动命令包含以下加载参数：
+执行 `make qemu`（`code/Makefile:310-316`）或自动化评测 `code/tools/grade.sh:315` 时，QEMU 启动命令包含以下加载参数：
 
 ```makefile
 -device loader,file=bin/ucore.img,addr=0x80200000
@@ -42,7 +42,7 @@ QEMU 的 `loader` 设备会在**客户机上电初始化阶段（早于 OpenSBI 
 
 #### （3）进程执行期：`load_icode` 执行“内存到内存”的解析与段拷贝
 
-当内核线程 `user_main` 调用 `KERNEL_EXECVE` 或 `KERNEL_EXECVE2` 宏（`code/kern/process/proc.c:513-531`）时，只是将已在内存中的 `_binary_obj___user_<prog>_out_start` 指针与长度传给 `kernel_execve() -> do_execve() -> load_icode(binary, size)`。`load_icode()` 无需发起任何磁盘读取，直接按 `code/libs/elf.h:9-46` 解析内存缓冲区中的 ELF 头和 `ELF_PT_LOAD` 程序段头，通过 `pgdir_alloc_page()` 为当前进程分配新的用户态物理页，使用 `memcpy` 将代码段和数据段**从内核 `.data` 段拷贝到用户虚拟地址空间**（`0x800020` 起），对 `p_memsz > p_filesz` 的 `.bss` 区间执行清零，并分配映射 `USTACKPAGE`（256 页，共 1 MiB）用户栈。
+当内核线程 `user_main` 调用 `KERNEL_EXECVE` 或 `KERNEL_EXECVE2` 宏（`code/kern/process/proc.c:793-811`、`852-861`）时，只是将已在内存中的 `_binary_obj___user_<prog>_out_start` 指针与长度交给 `kernel_execve()`（`code/kern/process/proc.c:825-846`），经 S 态 `ebreak`（`a7 = 10`）陷入内核并分发至 `do_execve() -> load_icode(binary, size)`（`code/kern/process/proc.c:431-554`）。`load_icode()` 无需发起任何磁盘读取，直接按 `code/libs/elf.h:9-46` 解析内存缓冲区中的 ELF 头和 `ELF_PT_LOAD` 程序段头，登记 VMA 并通过 `pgdir_alloc_page()` **一次性分配映射所有段物理页（不做按需调页）**：每个新页先整页 `memset` 清零，再用 `memcpy` 将代码段和数据段内容**从内核 `.data` 段拷贝到用户虚拟地址空间**（`0x800020` 起），使 `p_memsz > p_filesz` 的 `.bss` 区间自然清零；随后登记 1 MiB 用户栈 VMA `[USTACKTOP - USTACKSIZE, USTACKTOP)` 并预先分配映射栈顶 4 页（`code/kern/process/proc.c:513-525`），最终由 `trapentry.S` 中补齐的 `kernel_execve_ret` 将改写好的 `trapframe` 搬至内核栈顶并经 `__trapret` 执行 `sret` 进入用户态。
 
 ---
 
@@ -53,7 +53,7 @@ QEMU 的 `loader` 设备会在**客户机上电初始化阶段（早于 OpenSBI 
 | 对比维度 | 本实验 ucore（Lab 5） | 常用通用操作系统（如 Linux） |
 | :--- | :--- | :--- |
 | **存储位置与预加载时机** | 编译期打包进内核 `.data` 段，QEMU 上电复位时随内核镜像**一次性预先载入物理内存**。 | 独立存储在磁盘/SSD 等外存文件系统中，系统启动时不预加载，运行期调用 `execve` 时才按路径打开文件。 |
-| **物理内存分配与装入策略** | **全量急切拷贝（Eager Copy）**：`load_icode()` 在 `exec` 期间一次性分配所有段与栈的物理页，立即用 `memcpy` 装入全部内容。 | **按需分页懒加载（Demand Paging）**：`execve` 仅建立 `vm_area_struct`（VMA）与文件偏移的映射关系，不立即读入正文；待 CPU 访存触发缺页异常（Page Fault）时才按页从磁盘读入页缓存（Page Cache）并建立页表项。 |
+| **物理内存分配与装入策略** | **全量急切映射（无按需调页）**：`load_icode()` 在 `exec` 期间一次性分配映射全部程序段物理页与用户栈顶 4 页，立即清零并用 `memcpy` 装入全部段内容。 | **按需分页懒加载（Demand Paging）**：`execve` 仅建立 `vm_area_struct`（VMA）与文件偏移的映射关系，不立即读入正文；待 CPU 访存触发缺页异常（Page Fault）时才按页从磁盘读入页缓存（Page Cache）并建立页表项。 |
 | **内存开销与多进程共享** | 存在**双份物理内存占用**（内核 `.data` 段保留的原始 ELF 副本 + 用户进程新分配的物理页副本）；暂不支持直接复用内核中的只读页。 | 只读代码段（`.text`/`.rodata`）直接映射自统一的文件页缓存，多个进程运行同一程序时天然共享同一份物理页；未访问的代码分支永不占用物理内存。 |
 | **链接形态与系统扩展性** | 仅支持静态链接（`UOBJS` 直接链入用户 ELF），暂未传递 `argc`/`argv`；每增改一个用户程序都必须重新链接整个内核镜像。 | 原生支持动态链接器（`PT_INTERP` / `ld.so`）按需加载共享库（`.so`），完整构造用户栈参数与环境变量，无需重编内核即可运行任意规模的外部程序。 |
 
