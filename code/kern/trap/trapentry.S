@@ -190,6 +190,26 @@ forkrets:
     move sp, a0
     j __trapret
 
+    # 【lab5 新增，T2 2411264】kernel_execve_ret(struct trapframe *tf, uintptr_t kstacktop)
+    # kernel_execve 用 ebreak 陷入内核，这次 trap 的 trapframe 压在内核线程当时的栈中间；
+    # do_execve/load_icode 已把它改成“回到用户程序入口”的内容。这里把它整体搬到本进程内核栈的最顶端，
+    # 再走 __trapret：RESTORE_ALL 看到 SPP=0，会把 sscratch 设为 kstacktop，以后用户态 trap 从栈顶开始用，
+    # kernel_execve 之前的那些内核栈帧（再也不会返回）也就一并丢弃了。
+    # 目标地址比源地址高、两块区域可能重叠，所以从高地址（第 35 个字）往低地址复制。
+    .globl kernel_execve_ret
+kernel_execve_ret:
+    addi a1, a1, -36*REGBYTES   # a1 = 栈顶下方放 trapframe 的位置
+    li t0, 35*REGBYTES
+1:
+    add t1, a0, t0
+    LOAD t2, 0(t1)
+    add t1, a1, t0
+    STORE t2, 0(t1)
+    addi t0, t0, -REGBYTES
+    bgez t0, 1b
+    move sp, a1
+    j __trapret
+
 
 # about 函数传参（RISCV)
 # RISC-V 普通整数/指针参数使用 a0～a7

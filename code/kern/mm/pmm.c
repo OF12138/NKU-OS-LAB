@@ -505,7 +505,58 @@ void exit_range(pde_t *pgdir, uintptr_t start, uintptr_t end)
 }
 
 
-//lab5 function3 YOUR CODE 
+//lab5 function3 2411264
+/*
+copy_range - 把页表 from 中 [start, end) 范围内已映射的用户页复制到页表 to（fork 时由 dup_mmap 按 vma 调用）。
+逐页处理：
+  - from 中这一页所在的页表都不存在（get_pte 返回 NULL）：整个页表覆盖的 PTSIZE 区间都没有映射，直接跳到下一个 PTSIZE 边界；
+  - PTE 有效：在 to 中取得（必要时新建）对应的 PTE，分配一个新物理页，把父进程页的内容整页复制过去，
+    再用 page_insert 以相同的用户权限（PTE_USER 中的 R/W/X/U/V 位）建立映射，page_insert 负责把新页引用计数加 1；
+  - PTE 无效：子进程也不映射，跳过。
+share 参数为 COW 预留（为 1 时应共享物理页并去掉写权限），本功能模块按复制实现，不使用它。
+内核通过 page2kva 访问两个物理页（内核的直接映射区覆盖全部物理内存），不需要切换页表。
+返回 0 成功；建页表或分配页失败返回 -E_NO_MEM（已建立的映射由调用者在出错处理中释放）。
+*/
+int copy_range(pde_t *to, pde_t *from, uintptr_t start, uintptr_t end, bool share)
+{
+    assert(start % PGSIZE == 0 && end % PGSIZE == 0);
+    assert(USER_ACCESS(start, end));
+    do
+    {
+        pte_t *ptep = get_pte(from, start, 0), *nptep;
+        if (ptep == NULL)
+        {
+            start = ROUNDDOWN(start + PTSIZE, PTSIZE);
+            continue;
+        }
+        if (*ptep & PTE_V)
+        {
+            if ((nptep = get_pte(to, start, 1)) == NULL)
+            {
+                return -E_NO_MEM;
+            }
+            uint32_t perm = (*ptep & PTE_USER);
+            struct Page *page = pte2page(*ptep);
+            assert(page != NULL);
+            struct Page *npage = alloc_page();
+            if (npage == NULL)
+            {
+                return -E_NO_MEM;
+            }
+            void *src_kvaddr = page2kva(page);
+            void *dst_kvaddr = page2kva(npage);
+            memcpy(dst_kvaddr, src_kvaddr, PGSIZE);
+            int ret = page_insert(to, npage, start, perm);
+            if (ret != 0)
+            {
+                free_page(npage);
+                return ret;
+            }
+        }
+        start += PGSIZE;
+    } while (start != 0 && start < end);
+    return 0;
+}
 
 
 //lab4 请补充你在lab4中的代码

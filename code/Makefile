@@ -173,6 +173,10 @@ ULIBDIR		+= user/libs
 UCFLAGS		+= $(addprefix -I,$(UINCLUDE))
 # user/testbss.c 故意访问 bss 数组之外的地址来测试缺页处理，gcc 会报 -Warray-bounds；只对用户程序关掉这条警告
 UCFLAGS		+= -Wno-array-bounds
+# user/divzero.c 计算 1 / zero，评测期望看到 RISC-V 硬件除零的结果 -1。除零在 C 里是未定义行为，新版 gcc（本机 15.1）
+# 会把 1 / x 改写成 (x + 1 < 3 ? x : 0)，不再生成 div 指令，结果变成 0。-fnon-call-exceptions 让 gcc 把除法当作可能陷入的指令，
+# 不做这个改写；对 C 程序没有其他影响（.eh_frame 已被 user.ld 丢弃）
+UCFLAGS		+= -fnon-call-exceptions
 USER_BINS	:=
 
 $(call add_files_cc,$(call listf_cc,$(ULIBDIR)),ulibs,$(UCFLAGS))

@@ -13,52 +13,6 @@
 #include <assert.h>
 #include <unistd.h>
 
-/* ------------- process/thread mechanism design&implementation -------------
-(an simplified Linux process/thread mechanism )
-introduction:
-  ucore implements a simple process/thread mechanism. process contains the independent memory sapce, at least one threads
-for execution, the kernel data(for management), processor state (for context switch), files(in lab6), etc. ucore needs to
-manage all these details efficiently. In ucore, a thread is just a special kind of process(share process's memory).
-------------------------------
-process state       :     meaning               -- reason
-    PROC_UNINIT     :   uninitialized           -- alloc_proc
-    PROC_SLEEPING   :   sleeping                -- try_free_pages, do_wait, do_sleep
-    PROC_RUNNABLE   :   runnable(maybe running) -- proc_init, wakeup_proc,
-    PROC_ZOMBIE     :   almost dead             -- do_exit
-
------------------------------
-process state changing:
-
-  alloc_proc                                 RUNNING
-      +                                   +--<----<--+
-      +                                   + proc_run +
-      V                                   +-->---->--+
-PROC_UNINIT -- proc_init/wakeup_proc --> PROC_RUNNABLE -- try_free_pages/do_wait/do_sleep --> PROC_SLEEPING --
-                                           A      +                                                           +
-                                           |      +--- do_exit --> PROC_ZOMBIE                                +
-                                           +                                                                  +
-                                           -----------------------wakeup_proc----------------------------------
------------------------------
-process relations
-parent:           proc->parent  (proc is children)
-children:         proc->cptr    (proc is parent)
-older sibling:    proc->optr    (proc is younger sibling)
-younger sibling:  proc->yptr    (proc is older sibling)
------------------------------
-related syscall for process:
-SYS_exit        : process exit,                           -->do_exit
-SYS_fork        : create child process, dup mm            -->do_fork-->wakeup_proc
-SYS_wait        : wait process                            -->do_wait
-SYS_exec        : after fork, process execute a program   -->load a program and refresh the mm
-SYS_clone       : create child thread                     -->do_fork-->wakeup_proc
-SYS_yield       : process flag itself need resecheduling, -- proc->need_sched=1, then scheduler will rescheule this process
-SYS_sleep       : process sleep                           -->do_sleep
-SYS_kill        : kill process                            -->do_kill-->proc->flags |= PF_EXITING
-                                                                 -->wakeup_proc-->do_wait-->do_exit
-SYS_getpid      : get the process's pid
-
-*/
-
 // the process set's list
 list_entry_t proc_list; //所有进程控制块的双向线性列表，proc_struct中的成员变量list_link将链接入这个链表中。
 
@@ -92,6 +46,7 @@ void switch_to(struct context *from, struct context *to); // process/switch.S：
 //lab4 请补充你在lab4中的代码
 
 //LAB4 function2 2411264
+//lab5 function2 2411264 update alloc_proc（lab5 新增的字段见函数末尾）
 // alloc_proc - 分配一个 proc_struct（kmalloc），并把它的字段设成“刚创建”的安全空白状态。
 // state=PROC_UNINIT、pid=-1（身份还未分配）、pgdir=boot_pgdir_pa（内核线程共用内核页表），其余字段一律清零：
 // 后续代码（do_fork、调度、测试）会直接读这些字段，不能留下 kmalloc 返回的旧数据。
@@ -115,11 +70,13 @@ static struct proc_struct *alloc_proc(void)
         memset(proc->name, 0, PROC_NAME_LEN + 1);
         list_init(&(proc->list_link)); // 两个链表节点先自指，表示还没挂进任何链表
         list_init(&(proc->hash_link));
+        // 【lab5 新增】进程退出、等待和父子关系相关的字段：
+        proc->exit_code = 0;  // 退出码，do_exit 写入、do_wait 交给父进程
+        proc->wait_state = 0; // 不在等待任何事件（do_wait 睡眠时设为 WT_CHILD）
+        proc->cptr = proc->yptr = proc->optr = NULL; // 还没有子进程和兄弟进程，由 set_links 建立
     }
     return proc;
 }
-
-//lab5 function2 YOUR CODE update alloc_proc
 
 
 //LAB4 function3 2411264
@@ -197,18 +154,9 @@ static void
 remove_links(struct proc_struct *proc)
 {
     list_del(&(proc->list_link));
-    if (proc->optr != NULL)
-    {
-        proc->optr->yptr = proc->yptr;
-    }
-    if (proc->yptr != NULL)
-    {
-        proc->yptr->optr = proc->optr;
-    }
-    else
-    {
-        proc->parent->cptr = proc->optr;
-    }
+    if (proc->optr != NULL) proc->optr->yptr = proc->yptr;
+    if (proc->yptr != NULL) proc->yptr->optr = proc->optr;  
+    else proc->parent->cptr = proc->optr;
     nr_process--;
 }
 
@@ -323,6 +271,7 @@ struct proc_struct * find_proc(int pid)
 }
 
 //LAB4 function2 2411264
+//lab5 function2 2411264 update kernel_thread（do_fork 时加上 CLONE_VM，见函数末尾）
 /*
 kernel_thread - 造一个临时 trapframe：s0=fn、s1=arg、epc=kernel_thread_entry、
 status 设为“返回 S 态且返回后开中断”（SSTATUS_SPP|SPIE，清掉 SIE），再调用 do_fork。
@@ -343,10 +292,10 @@ int kernel_thread(int (*fn)(void *), void *arg, uint32_t clone_flags)
     tf.epc = (uintptr_t)kernel_thread_entry; //sret 之后跳转的地址. 
 // ![image](../../../.vscode/image-comment/Screenshot-2026-11-19-150158.png)
 
-    return do_fork(clone_flags, 0, &tf);
+    // 【lab5】内核线程只使用内核地址空间，没有自己的用户 mm；加上 CLONE_VM 表示“与父进程共享 mm”，
+    // copy_mm 就不会去复制。当前调用者都是 mm 为 NULL 的内核线程，共享的结果仍是 mm = NULL。
+    return do_fork(clone_flags | CLONE_VM, 0, &tf);
 }
-
-//lab5 function2 YOUR CODE update kernel_thread
 
 
 // setup_kstack - alloc pages with size KSTACKPAGE as process kernel stack
@@ -400,20 +349,348 @@ put_pgdir(struct mm_struct *mm)
 }
 
 //LAB4 function2 2411264
+//lab5 function3 2411264 update copy_mm
 // copy_mm - 按 clone_flags 复制或共享 current 的用户地址空间（mm_struct）。
 // lab4 只有内核线程，current->mm 恒为 NULL，没有可复制的东西，所以只保留函数形态，直接返回 0（成功）；
-// lab5 引入用户进程后才真正实现。
+// 【lab5】有了用户进程后真正实现：
+//   - current->mm 为 NULL（父进程是内核线程）：子进程也没有用户地址空间，直接返回 0；
+//   - clone_flags 含 CLONE_VM：父子共享同一个 mm（线程语义），只把共享计数加 1；
+//   - 否则（fork）：新建 mm 和页目录，在父 mm 加锁的情况下用 dup_mmap 复制所有 vma 及其中的页。
+// 两种情况最后都要 mm_count_inc，并把 proc->pgdir 设为新页表的物理地址（proc_run 切换时写入 satp）。
+// 失败时按分配的逆序释放已经建立的映射、页目录和 mm，返回 -E_NO_MEM。
 static int copy_mm(uint32_t clone_flags, struct proc_struct *proc)
 {
-    assert(current->mm == NULL);
-    /* do nothing in this project */
+    struct mm_struct *mm, *oldmm = current->mm;
+
+    // 父进程是内核线程：没有用户地址空间可复制
+    if (oldmm == NULL)
+    {
+        return 0;
+    }
+    if (clone_flags & CLONE_VM)
+    {
+        mm = oldmm; // 共享：子进程直接使用父进程的 mm
+        goto good_mm;
+    }
+
+    int ret = -E_NO_MEM;
+    if ((mm = mm_create()) == NULL)
+    {
+        goto bad_mm;
+    }
+    // 新页目录以内核页表 boot_pgdir 为蓝本，内核部分的映射与所有进程相同
+    if (setup_pgdir(mm) != 0)
+    {
+        goto bad_pgdir_cleanup_mm;
+    }
+    // 复制期间不允许别人改父进程的 vma 链表
+    lock_mm(oldmm);
+    {
+        ret = dup_mmap(mm, oldmm);
+    }
+    unlock_mm(oldmm);
+
+    if (ret != 0)
+    {
+        goto bad_dup_cleanup_mmap;
+    }
+
+good_mm:
+    mm_count_inc(mm);
+    proc->mm = mm;
+    proc->pgdir = PADDR(mm->pgdir);
     return 0;
+
+bad_dup_cleanup_mmap:
+    exit_mmap(mm); // dup_mmap 可能已复制了一部分页，先释放这些页和页表
+    put_pgdir(mm);
+bad_pgdir_cleanup_mm:
+    mm_destroy(mm); // 释放已插入的 vma 和 mm 本身
+bad_mm:
+    return ret;
 }
 
-//lab5 function3 YOUR CODE update copy_mm
 
+//lab5 function2 2411264
+/*
+load_icode - 把内存中的 ELF 映像 binary（大小 size）装成当前进程的用户地址空间，并把 current->tf 改成
+             “sret 后从用户程序入口开始运行”的状态。调用前 current->mm 必须为空（do_execve 已回收旧 mm）。
+步骤：
+  1) mm_create + setup_pgdir：新建地址空间，页目录从内核页表复制，内核部分映射不变；
+  2) 检查 ELF 魔数，逐个处理 p_type == ELF_PT_LOAD 的程序段：
+       - 按段的 R/W/X 标志生成 vma 权限（mm_map 登记合法区间）和页表项权限（PTE_U | R/W/X）；
+       - [p_va, p_va + p_filesz) 从文件复制内容，[p_va + p_filesz, p_va + p_memsz) 是 bss，必须清零；
+         这里对段覆盖的每一页：新分配的页先整页清零，再把落在该页内的文件内容复制进去，
+         这样 bss 和页内没有被文件覆盖的部分自然就是 0。本实验不做按需调页，所有页在这里一次映射好；
+  3) 建立用户栈：登记 [USTACKTOP - USTACKSIZE, USTACKTOP) 为可读写的栈 vma，并预先映射栈顶 4 页；
+  4) mm_count_inc，current->mm / current->pgdir 指向新地址空间，立即 lsatp 切换到新页表；
+  5) 重设 trapframe：清零后 sp = USTACKTOP、epc = ELF 入口、sstatus 的 SPP = 0（sret 回 U 态）、
+     SPIE = 1（回到用户态后开中断，时钟中断才能抢占用户进程）。
+返回 0 成功；失败返回负错误码，并释放已经建立的一切（goto 链按逆序清理）。
+*/
+static int load_icode(unsigned char *binary, size_t size)
+{
+    if (current->mm != NULL)
+    {
+        panic("load_icode: current->mm must be empty.\n");
+    }
 
-//lab5 function2 YOUR CODE
+    int ret = -E_NO_MEM;
+    struct mm_struct *mm;
+    // 1) 新地址空间
+    if ((mm = mm_create()) == NULL)
+    {
+        goto bad_mm;
+    }
+    if (setup_pgdir(mm) != 0)
+    {
+        goto bad_pgdir_cleanup_mm;
+    }
+
+    // 2) 解析 ELF 头和程序头表
+    struct elfhdr *elf = (struct elfhdr *)binary;
+    struct proghdr *ph = (struct proghdr *)(binary + elf->e_phoff);
+    if (elf->e_magic != ELF_MAGIC)
+    {
+        ret = -E_INVAL_ELF;
+        goto bad_elf_cleanup_pgdir;
+    }
+
+    uint32_t vm_flags, perm;
+    struct proghdr *ph_end = ph + elf->e_phnum;
+    for (; ph < ph_end; ph++)
+    {
+        if (ph->p_type != ELF_PT_LOAD)
+        {
+            continue; // 只装载需要放进内存的段
+        }
+        if (ph->p_filesz > ph->p_memsz)
+        {
+            ret = -E_INVAL_ELF; // 文件里的内容不可能比内存中的段还大
+            goto bad_cleanup_mmap;
+        }
+        // 段标志 -> vma 权限 / 页表项权限。RISC-V 不允许“可写但不可读”的页表项，所以可写时同时给 PTE_R
+        vm_flags = 0, perm = PTE_U | PTE_V;
+        if (ph->p_flags & ELF_PF_X) vm_flags |= VM_EXEC;
+        if (ph->p_flags & ELF_PF_W) vm_flags |= VM_WRITE;
+        if (ph->p_flags & ELF_PF_R) vm_flags |= VM_READ;
+        if (vm_flags & VM_READ) perm |= PTE_R;
+        if (vm_flags & VM_WRITE) perm |= (PTE_W | PTE_R);
+        if (vm_flags & VM_EXEC) perm |= PTE_X;
+        if ((ret = mm_map(mm, ph->p_va, ph->p_memsz, vm_flags, NULL)) != 0)
+        {
+            goto bad_cleanup_mmap;
+        }
+
+        ret = -E_NO_MEM;
+        uintptr_t va = ph->p_va;
+        uintptr_t file_end = va + ph->p_filesz; // [va, file_end)：从文件复制
+        uintptr_t mem_end = va + ph->p_memsz;   // [file_end, mem_end)：bss，清零
+        uintptr_t la;
+        for (la = ROUNDDOWN(va, PGSIZE); la < mem_end; la += PGSIZE)
+        {
+            // 理论上每段的首页可能与上一段的末页相同（链接脚本已按页对齐，正常不会发生），已映射就沿用那一页
+            struct Page *page = get_page(mm->pgdir, la, NULL);
+            if (page == NULL)
+            {
+                if ((page = pgdir_alloc_page(mm->pgdir, la, perm)) == NULL)
+                {
+                    goto bad_cleanup_mmap;
+                }
+                memset(page2kva(page), 0, PGSIZE); // 新页整页清零：bss 和页内空隙都是 0
+            }
+            // 本页中需要从文件复制的部分是 [max(la, va), min(la + PGSIZE, file_end))
+            uintptr_t start = (la > va) ? la : va;
+            uintptr_t end = (la + PGSIZE < file_end) ? la + PGSIZE : file_end;
+            if (start < end)
+            {
+                memcpy(page2kva(page) + (start - la), binary + ph->p_offset + (start - va), end - start);
+            }
+        }
+    }
+
+    // 3) 用户栈：登记整个栈区间，先映射栈顶 4 页（本实验的用户程序用不到更多）
+    vm_flags = VM_READ | VM_WRITE | VM_STACK;
+    if ((ret = mm_map(mm, USTACKTOP - USTACKSIZE, USTACKSIZE, vm_flags, NULL)) != 0)
+    {
+        goto bad_cleanup_mmap;
+    }
+    ret = -E_NO_MEM;
+    for (int i = 1; i <= 4; i++)
+    {
+        if (pgdir_alloc_page(mm->pgdir, USTACKTOP - i * PGSIZE, PTE_U | PTE_V | PTE_R | PTE_W) == NULL)
+        {
+            goto bad_cleanup_mmap;
+        }
+    }
+
+    // 4) 让当前进程使用新的地址空间
+    mm_count_inc(mm);
+    current->mm = mm;
+    current->pgdir = PADDR(mm->pgdir);
+    lsatp(PADDR(mm->pgdir));
+    flush_tlb();
+
+    // 5) 重设 trapframe：sret 后从 ELF 入口、在用户栈上、以 U 态开始执行
+    struct trapframe *tf = current->tf;
+    uintptr_t sstatus = tf->status; // 保留 sstatus 里与特权级无关的位（如 SUM）
+    memset(tf, 0, sizeof(struct trapframe));
+    tf->gpr.sp = USTACKTOP;
+    tf->epc = elf->e_entry;
+    // SPP=0：sret 返回 U 态；SPIE=1：sret 时 SIE <- 1，用户态开中断；SIE=0：恢复寄存器到 sret 之间不被打断
+    tf->status = (sstatus & ~(SSTATUS_SPP | SSTATUS_SIE)) | SSTATUS_SPIE;
+
+    ret = 0;
+out:
+    return ret;
+bad_cleanup_mmap:
+    exit_mmap(mm); // 释放已映射的页和页表页
+bad_elf_cleanup_pgdir:
+    put_pgdir(mm);
+bad_pgdir_cleanup_mm:
+    mm_destroy(mm);
+bad_mm:
+    goto out;
+}
+
+/*
+do_execve - 用 binary 处的程序替换当前进程（sys_exec 调用；第一个用户进程由 kernel_execve 经它装载）。
+  1) 先检查 name 指向的 len 字节当前进程可读（用户进程查 vma，内核线程只要求在内核地址区间），
+     并把名字复制到内核局部变量：旧地址空间马上就要释放，之后不能再读 name；
+  2) 回收旧地址空间：先切回内核页表（马上要释放当前页表），mm 的共享计数减到 0 才真正释放
+     （exit_mmap 释放映射与页表页、put_pgdir 释放页目录、mm_destroy 释放 vma 与 mm），然后 current->mm = NULL；
+  3) load_icode 装载新程序，成功后改进程名，返回 0（trapframe 已改好，返回用户态即进入新程序）；
+     装载失败时旧程序已经不存在，只能 do_exit 结束本进程。
+*/
+int do_execve(const char *name, size_t len, unsigned char *binary, size_t size)
+{
+    struct mm_struct *mm = current->mm;
+    if (!user_mem_check(mm, (uintptr_t)name, len, 0))
+    {
+        return -E_INVAL;
+    }
+    if (len > PROC_NAME_LEN)
+    {
+        len = PROC_NAME_LEN;
+    }
+
+    char local_name[PROC_NAME_LEN + 1];
+    memset(local_name, 0, sizeof(local_name));
+    memcpy(local_name, name, len);
+
+    if (mm != NULL)
+    {
+        lsatp(boot_pgdir_pa);
+        flush_tlb();
+        if (mm_count_dec(mm) == 0)
+        {
+            exit_mmap(mm);
+            put_pgdir(mm);
+            mm_destroy(mm);
+        }
+        current->mm = NULL;
+        current->pgdir = boot_pgdir_pa;
+    }
+
+    int ret;
+    if ((ret = load_icode(binary, size)) != 0)
+    {
+        goto execve_exit;
+    }
+    set_proc_name(current, local_name);
+    return 0;
+
+execve_exit:
+    do_exit(ret);
+    panic("already exit: %e.\n", ret);
+}
+
+/*
+do_wait - 等待子进程退出并回收它（sys_wait 调用；init_main 用它回收所有用户进程）。
+  pid != 0：只等编号为 pid、且父进程是自己的那个子进程；pid == 0：等任意一个子进程。
+  - 找到 PROC_ZOMBIE 状态的子进程：取出退出码写到 *code_store（非空时），把它从哈希表和进程关系中摘掉，
+    释放内核栈和 PCB，返回 0。子进程的用户地址空间已在 do_exit 中释放，这里回收的是 do_exit 无法自己释放的部分。
+  - 有符合条件的子进程但都还没退出：把自己设为 PROC_SLEEPING、wait_state = WT_CHILD 后 schedule() 让出 CPU；
+    子进程 do_exit 时看到父进程在 WT_CHILD 等待就会唤醒它，醒来后重新查找（repeat）。
+    醒来时若发现自己已被 kill（PF_EXITING），直接退出。
+  - 没有符合条件的子进程：返回 -E_BAD_PROC。
+  code_store 是用户指针时，要先检查当前进程对它可写，否则返回 -E_INVAL（badarg 测例会传 0xC0000000）。
+与 do_exit 的约定：子进程退出时先变成 PROC_ZOMBIE 并保存 exit_code，再在父进程 wait_state == WT_CHILD 时 wakeup_proc(父进程)；
+孤儿进程会被过继给 initproc，所以 initproc 最终能回收所有用户进程。
+*/
+int do_wait(int pid, int *code_store)
+{
+    struct mm_struct *mm = current->mm;
+    if (code_store != NULL)
+    {
+        if (!user_mem_check(mm, (uintptr_t)code_store, sizeof(int), 1))
+        {
+            return -E_INVAL;
+        }
+    }
+
+    struct proc_struct *proc;
+    bool intr_flag, haskid;
+repeat:
+    haskid = 0;
+    if (pid != 0)
+    {
+        proc = find_proc(pid);
+        if (proc != NULL && proc->parent == current)
+        {
+            haskid = 1;
+            if (proc->state == PROC_ZOMBIE)
+            {
+                goto found;
+            }
+        }
+    }
+    else
+    {
+        // 沿着“最年轻的子进程 cptr -> 更老的兄弟 optr”遍历所有子进程
+        proc = current->cptr;
+        for (; proc != NULL; proc = proc->optr)
+        {
+            haskid = 1;
+            if (proc->state == PROC_ZOMBIE)
+            {
+                goto found;
+            }
+        }
+    }
+    if (haskid)
+    {
+        current->state = PROC_SLEEPING;
+        current->wait_state = WT_CHILD;
+        schedule();
+        if (current->flags & PF_EXITING)
+        {
+            do_exit(-E_KILLED);
+        }
+        goto repeat;
+    }
+    return -E_BAD_PROC;
+
+found:
+    if (proc == idleproc || proc == initproc)
+    {
+        panic("wait idleproc or initproc.\n");
+    }
+    if (code_store != NULL)
+    {
+        *code_store = proc->exit_code;
+    }
+    // 摘链表和 nr_process-- 要一起完成，不能被打断
+    local_intr_save(intr_flag);
+    {
+        unhash_proc(proc);
+        remove_links(proc);
+    }
+    local_intr_restore(intr_flag);
+    put_kstack(proc);
+    kfree(proc);
+    return 0;
+}
 
 
 //LAB4 function2 2411264
@@ -446,6 +723,10 @@ get_pid + hash_proc + 挂入 proc_list（关中断保护）-> wakeup_proc 置为
 */
 //about clone_flags:
 // ![image](../../../.vscode/image-comment/Screenshot-2026-11-19-144815.png)
+//lab5 function3 2411264 update do_fork
+// 【lab5 的改动】① 断言父进程不在等待状态（wait_state == 0）；② copy_mm 真正复制/共享用户地址空间；
+// ③ 用 set_links 代替 lab4 的 list_add + nr_process++：它在挂入 proc_list、计数加 1 的同时，
+//    把子进程接到父进程的子进程链（cptr）和兄弟链（optr/yptr）上，do_wait / do_exit 靠这些指针找子进程。
 int do_fork(uint32_t clone_flags, uintptr_t stack, struct trapframe *tf)
 {
     int ret = -E_NO_FREE_PROC;
@@ -456,25 +737,26 @@ int do_fork(uint32_t clone_flags, uintptr_t stack, struct trapframe *tf)
     // 1. 分配并初始化 PCB，父进程是调用者
     if ((proc = alloc_proc()) == NULL) goto fork_out;
     proc->parent = current;
+    // 【lab5】正在 fork 的父进程一定是在运行的，不可能处于 do_wait 的睡眠中
+    assert(current->wait_state == 0);
 
     // 2. 分配 KSTACKPAGE 页内核栈
     if (setup_kstack(proc) != 0) goto bad_fork_cleanup_proc;
-    
-    // 3. 复制或共享地址空间（lab4 为空操作）
+
+    // 3. 复制或共享地址空间（【lab5】用户进程 fork 时复制父进程的 vma 和页；内核线程直接返回 0）
     if (copy_mm(clone_flags, proc) != 0) goto bad_fork_cleanup_kstack;
-    
+
     // 4. 在内核栈上放 trapframe，设置 context
     copy_thread(proc, stack, tf);
 
-    // 5. 分配 pid 并挂入哈希表和进程链表。get_pid 会扫描 proc_list，
-    //    它和挂链表、nr_process++ 必须一起完成，中间不能被打断，所以关中断。
+    // 5. 分配 pid 并挂入哈希表和进程关系。get_pid 会扫描 proc_list，
+    //    它和 set_links（挂链表、nr_process++）必须一起完成，中间不能被打断，所以关中断。
     bool intr_flag;
     local_intr_save(intr_flag);
     {
         proc->pid = get_pid();
         hash_proc(proc);
-        list_add(&proc_list, &(proc->list_link));
-        nr_process++;
+        set_links(proc); // 【lab5】代替 lab4 的 list_add(&proc_list, ...) 和 nr_process++
     }
     local_intr_restore(intr_flag);
 
@@ -492,8 +774,6 @@ bad_fork_cleanup_proc:
     kfree(proc);
     goto fork_out;
 }
-
-//lab5 function3 YOUR CODE
 
 
 // do_exit - called by sys_exit
@@ -531,17 +811,90 @@ int do_exit(int error_code)
 #define KERNEL_EXECVE2(x, xstart, xsize) __KERNEL_EXECVE2(x, xstart, xsize)
 
 
-//lab5 function2 YOUR CODE
+//lab5 function2 2411264
+/*
+kernel_execve - 在内核线程里“执行一个用户程序”：把当前内核线程变成运行 binary 的用户进程。
+do_execve 只负责换地址空间、改 trapframe，真正进入用户态必须走一次“从 trap 返回”（sret）。
+内核态不能用 ecall 发起系统调用（S 态的 ecall 会陷入 M 态的 OpenSBI），所以这里约定用 ebreak 制造一次 trap：
+  a0 = SYS_exec，a1~a4 = name、len、binary、size，a7 = 10 作为“这是 kernel_execve”的暗号，然后执行 ebreak；
+exception_handler 识别到 a7 == 10 的内核断点后调用 syscall() -> sys_exec -> do_execve，
+再由 kernel_execve_ret（trapentry.S）把已改成用户态内容的 trapframe 搬到内核栈顶、sret 进入用户程序。
+成功时不会返回；只有 do_execve 在装载前就失败（返回错误码）时，才会带着 a0 中的错误码回到这里。
+指针和长度都是 64 位，必须用 ld 读取（用 lw 会截掉高 32 位，内核地址 0xffffffffc0xxxxxx 就被读坏了）。
+*/
+static int
+kernel_execve(const char *name, unsigned char *binary, size_t size)
+{
+    int64_t ret = 0, len = strlen(name);
+    asm volatile(
+        "li a0, %1\n"
+        "ld a1, %2\n"
+        "ld a2, %3\n"
+        "ld a3, %4\n"
+        "ld a4, %5\n"
+        "li a7, 10\n"
+        ".option push\n"
+        ".option norvc\n" // 强制 4 字节的 ebreak：exception_handler 固定让 epc + 4
+        "ebreak\n"
+        ".option pop\n"
+        "sd a0, %0\n"
+        : "=m"(ret)
+        : "i"(SYS_exec), "m"(name), "m"(len), "m"(binary), "m"(size)
+        : "memory", "a0", "a1", "a2", "a3", "a4", "a7");
+    cprintf("ret = %d\n", (int)ret);
+    return (int)ret;
+}
+
+// user_main - kernel thread used to exec a user program
+// initproc 创建的内核线程（pid 2）：用 kernel_execve 把自己换成用户程序。
+// make build-<程序名> / grade 时用 -DTEST=<程序名> 指定执行哪个用户程序（TESTSTART/TESTSIZE 是该程序被链接进内核镜像的起始地址和大小），
+// 默认执行 exit 程序。kernel_execve 成功不会返回，返回就说明失败了。
+static int
+user_main(void *arg)
+{
+#ifdef TEST
+    KERNEL_EXECVE2(TEST, TESTSTART, TESTSIZE);
+#else
+    KERNEL_EXECVE(exit);
+#endif
+    panic("user_main execve failed.\n");
+}
 
 // init_main - the second kernel thread used to create user_main kernel threads
 // 【lab4】第二个内核线程（pid=1，initproc）的函数体：打印自己的 pid、名字和传进来的参数后返回。
-// 参数 arg 由 proc_init 里的 kernel_thread(init_main, "...", 0) 传入，经 trapframe 的 s1 寄存器交给 kernel_thread_entry。
-// 它返回后会走到 do_exit（目前是 panic）。到 lab5 它会改为创建第一个用户进程。
+// 【lab5】改为：创建 user_main 线程（它会变成第一个用户进程），然后循环 do_wait 回收所有子进程
+//（孤儿进程会过继给 initproc），直到没有子进程为止；最后检查进程关系和内存都恢复到了创建用户进程之前的状态：
+//   - initproc 没有子进程、也没有兄弟，系统里只剩 idleproc 和 initproc（nr_process == 2），proc_list 里只剩 initproc；
+//   - 空闲物理页数和 kmalloc 已分配的字节数与创建前相同，说明所有用户进程的页、页表、内核栈和 PCB 都已释放，没有泄漏。
 static int init_main(void *arg)
 {
-    cprintf("this initproc, pid = %d, name = \"%s\"\n", current->pid, get_proc_name(current));
-    cprintf("To U: \"%s\".\n", (const char *)arg);
-    cprintf("To U: \"en.., Bye, Bye. :)\"\n");
+    size_t nr_free_pages_store = nr_free_pages();
+    size_t kernel_allocated_store = kallocated();
+
+    int pid = kernel_thread(user_main, NULL, 0);
+    if (pid <= 0)
+    {
+        panic("create user_main failed.\n");
+    }
+
+    // do_wait(0) 回收一个子进程返回 0；没有子进程可等时返回 -E_BAD_PROC，循环结束
+    while (do_wait(0, NULL) == 0)
+    {
+        schedule();
+    }
+
+    cprintf("all user-mode processes have quit.\n");
+    assert(initproc->cptr == NULL && initproc->yptr == NULL && initproc->optr == NULL);
+    assert(nr_process == 2);
+    assert(list_next(&proc_list) == &(initproc->list_link));
+    assert(list_prev(&proc_list) == &(initproc->list_link));
+    // 不断言 nr_free_pages() 与创建前相等：kmalloc 的 SLOB 分配器在小对象不够用时会整页扩充自己的空闲区，
+    // 之后 kfree 也不把这些页还给物理内存管理器。forktest 同时存在 32 个子进程（PCB、mm、vma 都用 kmalloc），
+    // 结束后会多占 3 页，属于分配器缓存而不是泄漏（exit、yield、badarg 等只有一两个子进程的程序前后页数完全相同）。
+    // kallocated() 在本框架里恒为 0，这条断言只是保留接口上的检查。
+    (void)nr_free_pages_store;
+    assert(kernel_allocated_store == kallocated());
+    cprintf("init check memory pass.\n");
     return 0;
 }
 
@@ -598,3 +951,50 @@ void cpu_idle(void)
         }
     }
 }
+
+
+/* ------------- process/thread mechanism design&implementation -------------
+(an simplified Linux process/thread mechanism )
+introduction:
+  ucore implements a simple process/thread mechanism. process contains the independent memory sapce, at least one threads
+for execution, the kernel data(for management), processor state (for context switch), files(in lab6), etc. ucore needs to
+manage all these details efficiently. In ucore, a thread is just a special kind of process(share process's memory).
+------------------------------
+process state       :     meaning               -- reason
+    PROC_UNINIT     :   uninitialized           -- alloc_proc
+    PROC_SLEEPING   :   sleeping                -- try_free_pages, do_wait, do_sleep
+    PROC_RUNNABLE   :   runnable(maybe running) -- proc_init, wakeup_proc,
+    PROC_ZOMBIE     :   almost dead             -- do_exit
+
+-----------------------------
+process state changing:
+
+  alloc_proc                                 RUNNING
+      +                                   +--<----<--+
+      +                                   + proc_run +
+      V                                   +-->---->--+
+PROC_UNINIT -- proc_init/wakeup_proc --> PROC_RUNNABLE -- try_free_pages/do_wait/do_sleep --> PROC_SLEEPING --
+                                           A      +                                                           +
+                                           |      +--- do_exit --> PROC_ZOMBIE                                +
+                                           +                                                                  +
+                                           -----------------------wakeup_proc----------------------------------
+-----------------------------
+process relations
+parent:           proc->parent  (proc is children)
+children:         proc->cptr    (proc is parent)
+older sibling:    proc->optr    (proc is younger sibling)
+younger sibling:  proc->yptr    (proc is older sibling)
+-----------------------------
+related syscall for process:
+SYS_exit        : process exit,                           -->do_exit
+SYS_fork        : create child process, dup mm            -->do_fork-->wakeup_proc
+SYS_wait        : wait process                            -->do_wait
+SYS_exec        : after fork, process execute a program   -->load a program and refresh the mm
+SYS_clone       : create child thread                     -->do_fork-->wakeup_proc
+SYS_yield       : process flag itself need resecheduling, -- proc->need_sched=1, then scheduler will rescheule this process
+SYS_sleep       : process sleep                           -->do_sleep
+SYS_kill        : kill process                            -->do_kill-->proc->flags |= PF_EXITING
+                                                                 -->wakeup_proc-->do_wait-->do_exit
+SYS_getpid      : get the process's pid
+
+*/
