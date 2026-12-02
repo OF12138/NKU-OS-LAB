@@ -7,6 +7,7 @@
 
 static inline int
 syscall(int64_t num, ...) {
+    // 把传入的可变参数统一放入数组 a 中，方便后面的汇编代码使用。
     va_list ap;
     va_start(ap, num);
     uint64_t a[MAX_ARGS];
@@ -16,6 +17,7 @@ syscall(int64_t num, ...) {
     }
     va_end(ap);
 
+    // 将参数放入 CPU 寄存器，a0 <- num，其余为可变参数
     asm volatile (
         "ld a0, %1\n"
         "ld a1, %2\n"
@@ -31,41 +33,49 @@ syscall(int64_t num, ...) {
     return ret;
 }
 
+// 退出当前进程
 int
 sys_exit(int64_t error_code) {
     return syscall(SYS_exit, error_code);
 }
 
+// 创建子进程
 int
 sys_fork(void) {
     return syscall(SYS_fork);
 }
 
+// 等待子进程退出
 int
 sys_wait(int64_t pid, int *store) {
     return syscall(SYS_wait, pid, store);
 }
 
+// 主动让出 CPU
 int
 sys_yield(void) {
     return syscall(SYS_yield);
 }
 
+// 请求终止指定进程
 int
 sys_kill(int64_t pid) {
     return syscall(SYS_kill, pid);
 }
 
+// 获取当前进程 PID
 int
 sys_getpid(void) {
     return syscall(SYS_getpid);
 }
 
+// 输出字符
 int
 sys_putc(int64_t c) {
     return syscall(SYS_putc, c);
 }
 
+// 查看页表
 int
 sys_pgdir(void) {
     return syscall(SYS_pgdir);
