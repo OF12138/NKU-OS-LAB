@@ -181,17 +181,76 @@ void interrupt_handler(struct trapframe *tf) {
     }
 }
 
+//lab5 function1 2411264 update exception_handler
+// 在 lab3 的 exception_handler（非法指令、断点：打印后跳过该指令）基础上，lab5 增加了三类情况：
+//   1) CAUSE_USER_ECALL：用户程序用 ecall 发起系统调用 -> epc 前移 4 字节后交给 syscall() 分发；
+//   2) 内核里 a7 == 10 的 ebreak：这是 kernel_execve（proc.c）为了“借 trap 返回路径进入用户态”故意制造的，
+//      同样走 syscall()（a0 = SYS_exec），然后用 kernel_execve_ret 把改好的 trapframe 搬到内核栈顶、sret 到用户程序；
+//   3) 用户态的访存错误、非法指令等：用户程序出错不能拖垮内核，打印原因后 do_exit(-E_KILLED) 结束这个进程；
+//      同样的异常若发生在内核态，说明内核自身有 bug，直接 panic。
+void kernel_execve_ret(struct trapframe *tf, uintptr_t kstacktop) __attribute__((noreturn)); // trap/trapentry.S
+
+// 用户进程因异常被杀死前打印一行原因，便于看出是哪个进程、在哪里出的错
+static void kill_user_on_fault(struct trapframe *tf, const char *what)
+{
+    cprintf("%s: pid %d (%s), epc 0x%016lx, tval 0x%016lx, killed.\n", what, current->pid,
+            get_proc_name(current), (unsigned long)tf->epc, (unsigned long)tf->tval);
+    do_exit(-E_KILLED);
+}
+
 void exception_handler(struct trapframe *tf) {
+    bool in_kernel = trap_in_kernel(tf);
     switch (tf->cause) {
+        // 【lab5】用户态系统调用。ecall 指令固定 4 字节，必须先把 epc 指向下一条指令再分发：
+        // 一是返回后不会重复执行 ecall；二是 sys_exec 会整体改写 trapframe，之后再改 epc 就改错了对象。
+        // 系统调用号和参数由 syscall() 从 current->tf（trap() 已设为本次的 tf）的 a0~a5 中取出，返回值写回 a0。
+        case CAUSE_USER_ECALL:
+            tf->epc += 4;
+            syscall();
+            return;
+
         // 处理非法指令异常和断点异常
         case CAUSE_ILLEGAL_INSTRUCTION:
+            if (!in_kernel) {
+                kill_user_on_fault(tf, "Illegal instruction"); // 【lab5】用户程序执行了非法指令：结束该进程
+            }
             cprintf("Illegal instruction at 0x%016lx\n", (unsigned long)tf->epc);
             break;
         case CAUSE_BREAKPOINT:
+            // 【lab5】kernel_execve 约定：在内核态执行 ebreak，且 a7 = 10，表示“请把当前内核线程换成用户程序”。
+            // ebreak 也是 4 字节（kernel_execve 里用的是非压缩形式），先前移 epc，再按 a0 = SYS_exec 分发。
+            // sys_exec 成功后，tf 已被 load_icode 改成用户程序的入口、用户栈和 SPP=0，
+            // kernel_execve_ret 把它搬到内核栈顶并经 __trapret 执行 sret，不再回到这里。
+            if (in_kernel && tf->gpr.a7 == 10) {
+                tf->epc += 4;
+                syscall();
+                kernel_execve_ret(tf, current->kstack + KSTACKSIZE);
+            }
             cprintf("Breakpoint at 0x%016lx\n", (unsigned long)tf->epc);
+            break;
+
+        // 【lab5】取指、读、写的地址不对齐 / 访问错误 / 缺页。本实验加载用户程序时就把所有页映射好了，
+        // 不做按需调页，所以这里出现的都是程序本身的错误访问（例如 faultread 读 0 地址、testbss 越过 bss 末尾写）。
+        case CAUSE_MISALIGNED_FETCH:
+        case CAUSE_FETCH_ACCESS:
+        case CAUSE_MISALIGNED_LOAD:
+        case CAUSE_LOAD_ACCESS:
+        case CAUSE_MISALIGNED_STORE:
+        case CAUSE_STORE_ACCESS:
+        case CAUSE_FETCH_PAGE_FAULT:
+        case CAUSE_LOAD_PAGE_FAULT:
+        case CAUSE_STORE_PAGE_FAULT:
+            if (!in_kernel) {
+                kill_user_on_fault(tf, "Memory access fault");
+            }
+            print_trapframe(tf);
+            panic("unhandled memory access fault in kernel.\n");
             break;
         default:
             print_trapframe(tf);
+            if (!in_kernel) {
+                kill_user_on_fault(tf, "Unhandled exception");
+            }
             return;
     }
 
@@ -199,13 +258,11 @@ void exception_handler(struct trapframe *tf) {
     // RISC-V 常见指令有 16 位和 32 位两种长度。 在本实验范围内，通过指令最低两位判断应该让 epc 增加 2 还是 4。
     uint16_t instruction = *(const volatile uint16_t *)tf->epc;
     if ((instruction & 0x3) == 0x3) {
-        tf->epc += 4; // 4 bytes. 
+        tf->epc += 4; // 4 bytes.
     } else {
         tf->epc += 2;
     }
 }
-
-//lab5 function1 YOUR CODE update exception_handler
 
 
 static inline void trap_dispatch(struct trapframe *tf)

@@ -5,7 +5,88 @@
 #include <stdio.h>
 #include <pmm.h>
 #include <assert.h>
+#include <error.h>
 
+/*
+系统调用的内核侧：用户程序（user/libs/syscall.c）把系统调用号放进 a0、参数放进 a1~a5 后执行 ecall，
+trap -> exception_handler(CAUSE_USER_ECALL) -> syscall()，由 syscall() 按调用号查下面的分发表 syscalls[]，
+调用对应的 sys_* 函数，再把返回值写回 trapframe 的 a0，sret 后用户程序就从 a0 拿到结果。
+每个 sys_* 只负责把 arg[] 里的原始 64 位参数还原成正确的类型，真正的工作交给 proc.c 的 do_* 函数。
+*/
+
+//lab5 function1 2411264
+// 各个 sys_* 函数。它们必须定义在下面的分发表 syscalls[] 之前（分发表的初始化要用到函数名）。
+// 参数 arg[0..4] 依次是用户态的 a1~a5。
+
+// sys_exit(error_code)：结束当前进程，不返回
+static int
+sys_exit(uint64_t arg[]) {
+    int error_code = (int)arg[0];
+    return do_exit(error_code);
+}
+
+// sys_fork()：复制当前进程。子进程的用户栈指针沿用父进程 trap 时的 sp，trapframe 以父进程的为模板，
+// 所以子进程从 fork 的 ecall 之后继续执行，只是 a0 被 copy_thread 改成了 0
+static int
+sys_fork(uint64_t arg[]) {
+    struct trapframe *tf = current->tf;
+    uintptr_t stack = tf->gpr.sp;
+    return do_fork(0, stack, tf);
+}
+
+// sys_wait(pid, store)：等待子进程退出并回收；pid 为 0 表示任意子进程，store 非空时写回退出码
+// （store 是用户指针，do_wait 会先用 user_mem_check 检查它可写）
+static int
+sys_wait(uint64_t arg[]) {
+    int pid = (int)arg[0];
+    int *store = (int *)arg[1];
+    return do_wait(pid, store);
+}
+
+// sys_exec(name, len, binary, size)：用 binary 处的 ELF 映像替换当前进程的地址空间
+// （name 是用户/内核指针，do_execve 会检查）
+static int
+sys_exec(uint64_t arg[]) {
+    const char *name = (const char *)arg[0];
+    size_t len = (size_t)arg[1];
+    unsigned char *binary = (unsigned char *)arg[2];
+    size_t size = (size_t)arg[3];
+    return do_execve(name, len, binary, size);
+}
+
+// sys_yield()：主动让出 CPU
+static int
+sys_yield(uint64_t arg[]) {
+    return do_yield();
+}
+
+// sys_kill(pid)：给进程 pid 打上 PF_EXITING 标记，它下次从内核返回用户态时退出
+static int
+sys_kill(uint64_t arg[]) {
+    int pid = (int)arg[0];
+    return do_kill(pid);
+}
+
+// sys_getpid()：返回当前进程的 pid
+static int
+sys_getpid(uint64_t arg[]) {
+    return current->pid;
+}
+
+// sys_putc(c)：用户态不能直接调用 SBI 输出字符，由内核代为输出一个字符
+static int
+sys_putc(uint64_t arg[]) {
+    int c = (int)arg[0];
+    cputchar(c);
+    return 0;
+}
+
+// sys_pgdir()：本意是打印当前页表（print_pgdir），但 lab5 框架的 pmm.c 没有提供 print_pgdir 的定义，
+// 这里只返回 0（pgdir 测例只检查用户程序自己的输出）
+static int
+sys_pgdir(uint64_t arg[]) {
+    return 0;
+}
 
 static int (*syscalls[])(uint64_t arg[]) = {
     [SYS_exit]              sys_exit,
@@ -21,4 +102,27 @@ static int (*syscalls[])(uint64_t arg[]) = {
 
 #define NUM_SYSCALLS        ((sizeof(syscalls)) / (sizeof(syscalls[0])))
 
-//lab5 function1 YOUR CODE
+//lab5 function1 2411264
+// syscall - 系统调用分发。调用号在 a0，参数在 a1~a5，返回值写回 a0。
+// 分发表是按调用号下标初始化的稀疏数组（例如 SYS_putc = 30），没有用到的下标是 NULL，
+// 所以调用号必须同时满足：不越界（0 <= num < NUM_SYSCALLS），且对应的表项非空；
+// 否则是非法请求，返回 -E_INVAL，不能拿 NULL 当函数指针调用，也不能因为用户传错号就让内核 panic。
+void
+syscall(void) {
+    struct trapframe *tf = current->tf;
+    uint64_t arg[5];
+    int64_t num = (int64_t)tf->gpr.a0;
+    if (num >= 0 && num < NUM_SYSCALLS && syscalls[num] != NULL) {
+        arg[0] = tf->gpr.a1;
+        arg[1] = tf->gpr.a2;
+        arg[2] = tf->gpr.a3;
+        arg[3] = tf->gpr.a4;
+        arg[4] = tf->gpr.a5;
+        // 注意 sys_exec 成功时会把 tf 整个改写成用户程序的初始状态（a0 也被清零），
+        // 这里再写入返回值 0，结果仍然正确
+        tf->gpr.a0 = syscalls[num](arg);
+        return;
+    }
+    cprintf("undefined syscall %ld, pid = %d, name = %s.\n", (long)num, current->pid, current->name);
+    tf->gpr.a0 = -E_INVAL;
+}
