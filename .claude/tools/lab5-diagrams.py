@@ -1,5 +1,5 @@
 # 绘制 lab5 报告中的图：黑白、直角矩形、传统工科风格（matplotlib）
-# 输出到 report/images/：T2-first-user.png（第一个用户进程的创建与进入用户态）、T3-fork-copy.png（fork 复制地址空间）
+# 输出到 report/images/：T2-first-user.png（第一个用户进程的创建与进入用户态）、T3-fork-copy.png（fork 复制地址空间）、T5-cow-fsm.png（COW 页状态机）、T5-dirty-cow.png（Dirty COW 漏洞与修复）
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -178,5 +178,115 @@ def fork_copy():
     f.save("T3-fork-copy.png")
 
 
+# ---------------- T5：COW 页状态机 ----------------
+def cow_fsm():
+    f = Fig(13.4, 7.9)
+    W, H = 3.2, 1.25
+    # 状态框：(x, y) 为左下角
+    S = {
+        "rw":  (0.6, 4.8),    # 私有可写
+        "sh":  (5.1, 4.8),    # COW 共享
+        "own": (9.6, 4.8),    # COW 独占
+        "ro":  (0.6, 1.7),    # 只读共享
+        "rod": (5.1, 1.7),    # 只读私有副本（强制写）
+        "free": (9.6, 1.7),   # 不再映射
+    }
+    label = {
+        "rw":  "① 私有可写\nPTE_W=1  PTE_COW=0\nref = 1",
+        "sh":  "② COW 共享\nPTE_W=0  PTE_COW=1\nref ≥ 2",
+        "own": "③ COW 独占\nPTE_W=0  PTE_COW=1\nref = 1",
+        "ro":  "④ 只读共享（代码、只读数据）\nPTE_W=0  PTE_COW=0\nref ≥ 1",
+        "rod": "⑤ 只读私有副本\nPTE_W=0  PTE_D=1\nref = 1",
+        "free": "⑥ 不再映射\n（exit / exec：unmap_range\n引用计数减 1）",
+    }
+    for k, (x, y) in S.items():
+        f.box(x, y, W, H, label[k], 9.5, mono=True)
+
+    def c(k, side):  # 框边中点
+        x, y = S[k]
+        return {"l": (x, y + H / 2), "r": (x + W, y + H / 2), "t": (x + W / 2, y + H), "b": (x + W / 2, y)}[side]
+
+    # ① → ②：fork
+    (x1, y1), (x2, y2) = c("rw", "r"), c("sh", "l")
+    f.line([(x1, y1 + 0.3), (x2, y2 + 0.3)])
+    f.text((x1 + x2) / 2, y1 + 0.55, "fork（父子两边）", 9, bg=True)
+    # ② → ①：写缺页，ref>1 复制
+    f.line([(x2, y2 - 0.3), (x1, y1 - 0.3)])
+    f.text((x1 + x2) / 2, y1 - 0.55, "写缺页：复制新页", 9, bg=True)
+    # ② → ③：其他共享者写走或退出
+    (x1, y1), (x2, y2) = c("sh", "r"), c("own", "l")
+    f.line([(x1, y1 + 0.3), (x2, y2 + 0.3)])
+    f.text((x1 + x2) / 2, y1 + 0.75, "其他共享者复制走\n或退出，ref 降到 1", 9, bg=True)
+    # ③ → ②：再次 fork
+    f.line([(x2, y2 - 0.3), (x1, y1 - 0.3)])
+    f.text((x1 + x2) / 2, y1 - 0.55, "fork", 9, bg=True)
+    # ② 自环：fork，ref+1
+    x, y = S["sh"]
+    f.line([(x + 0.9, y + H), (x + 0.9, y + H + 0.6), (x + W - 0.9, y + H + 0.6), (x + W - 0.9, y + H)])
+    f.text(x + W / 2, y + H + 0.85, "fork：ref + 1；读：不缺页", 9)
+    # ③ → ①：写缺页复用（从上方绕回）
+    x3, y3 = S["own"]
+    x0, y0 = S["rw"]
+    top = y0 + H + 1.35
+    f.line([(x3 + W / 2, y3 + H), (x3 + W / 2, top), (x0 + W / 2, top), (x0 + W / 2, y0 + H)])
+    f.text((x0 + x3 + W) / 2, top + 0.25, "写缺页：ref = 1，直接恢复 PTE_W、清 PTE_COW（复用，不复制）", 9)
+    # ① 自环：读写都不缺页
+    f.text(x0 + W / 2, y0 - 0.3, "读写都不缺页", 9)
+
+    # ④ 自环：fork
+    x, y = S["ro"]
+    f.line([(x + 0.9, y), (x + 0.9, y - 0.6), (x + W - 0.9, y - 0.6), (x + W - 0.9, y)])
+    f.text(x + W / 2, y - 0.85, "fork：只读共享，ref + 1；普通写：访存错误，进程被杀", 9)
+    # ④ → ⑤：强制写
+    (x1, y1), (x2, y2) = c("ro", "r"), c("rod", "l")
+    f.line([(x1, y1), (x2, y2)])
+    f.text((x1 + x2) / 2, y1 + 0.3, "强制写（/proc/self/mem）", 9, bg=True)
+    f.text((x1 + x2) / 2, y1 - 0.3, "复制出私有副本", 9, bg=True)
+    # ⑤ → ⑥ 与 各状态 → ⑥
+    (x1, y1), (x2, y2) = c("rod", "r"), c("free", "l")
+    f.line([(x1, y1), (x2, y2)])
+    f.text((x1 + x2) / 2, y1 + 0.3, "exit / exec", 9, bg=True)
+    f.line([c("own", "b"), c("free", "t")], dashed=True)
+    f.text(S["own"][0] + W / 2 + 0.1, 3.9, "exit / exec（①②③④ 同理）", 9, ha="left")
+
+    f.text(13.4 / 2, 0.15, "页表项 PTE_COW 为 RSW 软件位 bit 8；ref 为物理页引用计数（映射它的页表项个数）。"
+           "可写 vma 中的页在 ①②③ 之间转换，只读 vma 中的页在 ④⑤ 之间转换。", 9)
+    f.save("T5-cow-fsm.png")
+
+
+# ---------------- T5：Dirty COW 的漏洞路径与修复路径 ----------------
+def dirty_cow():
+    f = Fig(13.4, 8.4)
+    cols = [
+        (0.4, "漏洞逻辑（COW_FW_BUGGY）", [
+            "① follow_page(FOLL_WRITE)\n只读 PTE → 查找失败",
+            "② faultin_page：打破 COW\n得到私有副本 P'（只读，置 D）",
+            "③ 去掉 FOLL_WRITE\n（认为 COW 已经完成）",
+            "④【竞争】madvise(DONTNEED)\n丢弃 P'，PTE 指回原始页 P",
+            "⑤ follow_page（不要求可写）\n找到 P → 成功",
+            "⑥ 写入 P：父进程共享的\n只读原始页被改写",
+        ]),
+        (6.9, "修复逻辑（Linux 19be0eaffa3a）", [
+            "① follow_page(FOLL_WRITE)\n只读 PTE → 查找失败",
+            "② faultin_page：打破 COW\n得到私有副本 P'（只读，置 D）",
+            "③ 保留 FOLL_WRITE，置 FOLL_COW\n（只接受带 D 的私有副本）",
+            "④【竞争】madvise(DONTNEED)\n丢弃 P'，PTE 指回原始页 P",
+            "⑤ follow_page：P 只读且没有 D\n→ 再次 faultin_page，得到 P''",
+            "⑥ follow_page：P'' 带 D → 成功\n写入 P''，原始页 P 不变",
+        ]),
+    ]
+    W, H, GAP = 6.1, 0.85, 0.32
+    for x, title, steps in cols:
+        f.text(x + W / 2, 8.1, title, 10.5)
+        ys = chain(f, x, W, 7.75, H, GAP, steps, 9.5)
+        # 竞争步骤用虚线框标出
+        f.box(x, ys[3], W, H, steps[3], 9.5, mono=True, dashed=True)
+    f.text(13.4 / 2, 0.25, "ucore 中：COW_CMD_FORCE_WRITE 对应写 /proc/self/mem；COW_FW_RACE 在 ② 之后确定性地执行一次 ④"
+           "（cow_race_zap）；\n只读原始页 P 是 fork 后父子共享的 .rodata 页。", 9)
+    f.save("T5-dirty-cow.png")
+
+
 first_user()
 fork_copy()
+cow_fsm()
+dirty_cow()
