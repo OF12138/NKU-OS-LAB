@@ -112,7 +112,8 @@ extern struct mm_struct *check_mm_struct;
 
 //lab3 请补充你在lab3中的代码
 //lab3 function2 2414099
-void interrupt_handler(struct trapframe *tf) {
+void interrupt_handler(struct trapframe *tf) 
+{
     // 清除 scause 最高位的 Interrupt 标志，保留低位的中断编号
     uintptr_t cause = tf->cause & ~((uintptr_t)1 << (sizeof(uintptr_t) * 8 - 1));
 
@@ -198,9 +199,11 @@ static void kill_user_on_fault(struct trapframe *tf, const char *what)
     do_exit(-E_KILLED);
 }
 
-void exception_handler(struct trapframe *tf) {
+void exception_handler(struct trapframe *tf) 
+{
     bool in_kernel = trap_in_kernel(tf);
-    switch (tf->cause) {
+    switch (tf->cause) 
+    {
         // 【lab5】用户态系统调用。ecall 指令固定 4 字节，必须先把 epc 指向下一条指令再分发：
         // 一是返回后不会重复执行 ecall；二是 sys_exec 会整体改写 trapframe，之后再改 epc 就改错了对象。
         // 系统调用号和参数由 syscall() 从 current->tf（trap() 已设为本次的 tf）的 a0~a5 中取出，返回值写回 a0。
@@ -216,14 +219,16 @@ void exception_handler(struct trapframe *tf) {
             }
             cprintf("Illegal instruction at 0x%016lx\n", (unsigned long)tf->epc);
             break;
+
         case CAUSE_BREAKPOINT:
             // 【lab5】kernel_execve 约定：在内核态执行 ebreak，且 a7 = 10，表示“请把当前内核线程换成用户程序”。
             // ebreak 也是 4 字节（kernel_execve 里用的是非压缩形式），先前移 epc，再按 a0 = SYS_exec 分发。
             // sys_exec 成功后，tf 已被 load_icode 改成用户程序的入口、用户栈和 SPP=0，
             // kernel_execve_ret 把它搬到内核栈顶并经 __trapret 执行 sret，不再回到这里。
-            if (in_kernel && tf->gpr.a7 == 10) {
+            if (in_kernel && tf->gpr.a7 == 10) 
+            {
                 tf->epc += 4;
-                syscall();
+                syscall(); // 按 a0=SYS_exec 分发 , 调用 do_execve. 
                 kernel_execve_ret(tf, current->kstack + KSTACKSIZE);
             }
             cprintf("Breakpoint at 0x%016lx\n", (unsigned long)tf->epc);
@@ -240,9 +245,7 @@ void exception_handler(struct trapframe *tf) {
         case CAUSE_FETCH_PAGE_FAULT:
         case CAUSE_LOAD_PAGE_FAULT:
         case CAUSE_STORE_PAGE_FAULT:
-            if (!in_kernel) {
-                kill_user_on_fault(tf, "Memory access fault");
-            }
+            if (!in_kernel)  kill_user_on_fault(tf, "Memory access fault");
             print_trapframe(tf);
             panic("unhandled memory access fault in kernel.\n");
             break;
@@ -257,11 +260,9 @@ void exception_handler(struct trapframe *tf) {
     // 修改 tf->epc，让 CPU 跳过发生异常的那条指令
     // RISC-V 常见指令有 16 位和 32 位两种长度。 在本实验范围内，通过指令最低两位判断应该让 epc 增加 2 还是 4。
     uint16_t instruction = *(const volatile uint16_t *)tf->epc;
-    if ((instruction & 0x3) == 0x3) {
-        tf->epc += 4; // 4 bytes.
-    } else {
-        tf->epc += 2;
-    }
+    if ((instruction & 0x3) == 0x3) tf->epc += 4; // 4 bytes.
+    else tf->epc += 2;
+    
 }
 
 
@@ -289,10 +290,7 @@ void trap(struct trapframe *tf)
     // dispatch based on what type of trap occurred
     //trap() 把中断、异常的处理分发给 trap_dispatch()，再由它按 cause 最高位交给 interrupt_handler() 或 exception_handler()
     //current == NULL 说明进程管理还没初始化（proc_init 之前），只做分发，不维护 current->tf
-    if (current == NULL)
-    {
-        trap_dispatch(tf);
-    }
+    if (current == NULL) trap_dispatch(tf);
     else
     {
         struct trapframe *otf = current->tf;
@@ -305,14 +303,8 @@ void trap(struct trapframe *tf)
         current->tf = otf;
         if (!in_kernel)
         {
-            if (current->flags & PF_EXITING)
-            {
-                do_exit(-E_KILLED);
-            }
-            if (current->need_resched)
-            {
-                schedule();
-            }
+            if (current->flags & PF_EXITING) do_exit(-E_KILLED); 
+            if (current->need_resched) schedule();
         }
     }
 }

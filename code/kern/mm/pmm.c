@@ -519,42 +519,54 @@ share 参数为 COW 预留（为 1 时应共享物理页并去掉写权限），
 */
 int copy_range(pde_t *to, pde_t *from, uintptr_t start, uintptr_t end, bool share)
 {
+    // 区间两端必须按页对齐，并且必须在用户地址范围内（不允许复制内核地址）
     assert(start % PGSIZE == 0 && end % PGSIZE == 0);
     assert(USER_ACCESS(start, end));
     do
     {
+        // 在父进程页表 from 里查 start 这一页的页表项（第三个参数 0：不存在也不新建，只查）。
+        // nptep 是子进程页表里对应的页表项指针
         pte_t *ptep = get_pte(from, start, 0), *nptep;
         if (ptep == NULL)
         {
+            // 父进程这一页所在的页表页根本不存在：这一整个 PTSIZE（2MiB）区间都没有映射，直接跳到下一个 2MiB 边界。
+            // continue 会跳到 while 的条件判断，所以这里不用再 start += PGSIZE
             start = ROUNDDOWN(start + PTSIZE, PTSIZE);
             continue;
         }
-        if (*ptep & PTE_V)
+        if (*ptep & PTE_V) // 父进程这一页确实有映射（PTE_V 有效位为 1），才需要复制
         {
+            // 在子进程页表里找到（必要时新建中间页表页）这一页的页表项位置；失败说明内存不足
             if ((nptep = get_pte(to, start, 1)) == NULL)
             {
                 return -E_NO_MEM;
             }
+            // 取父进程页表项里的权限位（PTE_USER = U/R/W/X/V），子进程使用相同权限
             uint32_t perm = (*ptep & PTE_USER);
+            // 由页表项得到父进程这页对应的物理页（Page 描述符）
             struct Page *page = pte2page(*ptep);
             assert(page != NULL);
+            // 为子进程新要一页物理页：这就是“复制而不是共享”，所以父子之间改数据互不影响
             struct Page *npage = alloc_page();
             if (npage == NULL)
             {
                 return -E_NO_MEM;
             }
+            // 内核通过 page2kva 得到两个物理页的内核虚拟地址，整页 4KiB 直接 memcpy，不需要切换页表
             void *src_kvaddr = page2kva(page);
             void *dst_kvaddr = page2kva(npage);
             memcpy(dst_kvaddr, src_kvaddr, PGSIZE);
+            // 在子进程页表里建立 start -> npage 的映射（用相同权限）。page_insert 会把 npage 的引用计数加 1
             int ret = page_insert(to, npage, start, perm);
             if (ret != 0)
             {
-                free_page(npage);
+                free_page(npage); // 映射没建成，刚分配的页要还回去，否则泄漏
                 return ret;
             }
         }
+        // PTE_V 为 0 的页父进程自己都没映射（合法但还没用到的地址），子进程也不映射，跳过
         start += PGSIZE;
-    } while (start != 0 && start < end);
+    } while (start != 0 && start < end); // start != 0 是防止地址回绕（加到 2^64 溢出变 0）
     return 0;
 }
 

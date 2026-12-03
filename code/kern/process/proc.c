@@ -136,8 +136,17 @@ char * get_proc_name(struct proc_struct *proc)
 }
 
 // set_links - set the relation links of process
-static void
-set_links(struct proc_struct *proc)
+/*
+在 do_fork 里被调用，把新进程接入系统，一共做五件事：
+
+list_add(&proc_list, ...)：加入全局进程链表（所有进程都在里面，get_pid 和调度器会遍历它，这是 lab4 就有的）；
+proc->yptr = NULL：新进程是最年轻的，没有更年轻的兄弟；
+proc->optr = parent->cptr：原来最年轻的孩子，变成新进程的“哥哥”；
+如果这个哥哥存在，让它的 yptr 指回新进程（双向链接）；
+parent->cptr = proc：父进程现在指向新的最年轻孩子；
+nr_process++。
+*/
+static void set_links(struct proc_struct *proc)
 {
     list_add(&proc_list, &(proc->list_link));
     proc->yptr = NULL;
@@ -148,10 +157,16 @@ set_links(struct proc_struct *proc)
     proc->parent->cptr = proc;
     nr_process++;
 }
+/*
+为什么要这套指针？ 
+有了它，do_wait 不用扫描整个 proc_list 就能找到“我的所有孩子”（
+就是上面那个 for (proc = current->cptr; ...; proc = proc->optr) 循环）；
+do_exit（T4）也要靠它把孩子过继给 initproc。
+*/
+
 
 // remove_links - clean the relation links of process
-static void
-remove_links(struct proc_struct *proc)
+static void remove_links(struct proc_struct *proc)
 {
     list_del(&(proc->list_link));
     if (proc->optr != NULL) proc->optr->yptr = proc->yptr;
@@ -215,11 +230,6 @@ static int get_pid(void)
 }
 
 
-
-
-
-
-
 // forkret -- the first kernel entry point of a new thread/process
 // NOTE: the addr of forkret is setted in copy_thread function
 //       after switch_to, the current proc will execute here.
@@ -244,11 +254,7 @@ static void hash_proc(struct proc_struct *proc)
 }
 
 // unhash_proc - delete proc from proc hash_list
-static void
-unhash_proc(struct proc_struct *proc)
-{
-    list_del(&(proc->hash_link));
-}
+static void unhash_proc(struct proc_struct *proc) {  list_del(&(proc->hash_link));}
 
 // find_proc - find proc frome proc hash_list according to pid
 // 按 pid 查找进程控制块：只在该 pid 所在的哈希桶里线性查找，找不到（或 pid 不在 (0, MAX_PID) 范围内）返回 NULL。
@@ -326,32 +332,37 @@ static void put_kstack(struct proc_struct *proc)
 }
 
 // setup_pgdir - alloc one page as PDT
-static int
-setup_pgdir(struct mm_struct *mm)
+// 【lab5】给 mm 建立一张新的根页表（页目录）：向物理内存管理器要一页，整页复制内核的 boot_pgdir，再挂到 mm->pgdir 上。
+// 为什么要复制 boot_pgdir：trap 或系统调用进入内核时 CPU 不会换页表，内核代码就在“当前进程自己的页表”下运行，
+// 所以每个进程的页表里都必须带上内核映射（entry.S 建立的那个 1GiB 大页，即根页表的第 511 项）。
+// 复制之后，用户部分（根页表低位的表项）是空的，后面由 mm_map + pgdir_alloc_page 往里加；
+// 内核部分的表项没有 PTE_U，用户态访问会出错，所以内核不会被用户程序读写。
+// 成功返回 0，没有空闲页返回 -E_NO_MEM。
+static int setup_pgdir(struct mm_struct *mm)
 {
     struct Page *page;
-    if ((page = alloc_page()) == NULL)
-    {
-        return -E_NO_MEM;
-    }
+    // 1) 要一页作为根页表。页表本身也是占物理内存的（4KiB，512 项 × 8 字节）
+    if ((page = alloc_page()) == NULL) return -E_NO_MEM;
+    
+    // 2) 把 Page 描述符换成内核虚拟地址，这样内核才能直接读写这页的内容
     pde_t *pgdir = page2kva(page);
+
+    // 3) 整页复制内核页表：新页表一开始就带有全部内核映射
     memcpy(pgdir, boot_pgdir_va, PGSIZE);
 
+    // 4) 记在 mm 里（内核虚拟地址）；进程的 proc->pgdir 存的是它的物理地址（PADDR），写 satp 时用
     mm->pgdir = pgdir;
     return 0;
 }
 
 // put_pgdir - free the memory space of PDT
-static void
-put_pgdir(struct mm_struct *mm)
-{
-    free_page(kva2page(mm->pgdir));
-}
+// setup_pgdir 的逆操作：只释放“根页表这一页”。二、三级页表页和用户数据页由 exit_mmap 先释放，
+// 所以调用顺序必须是 exit_mmap -> put_pgdir -> mm_destroy。
+static void put_pgdir(struct mm_struct *mm) { free_page(kva2page(mm->pgdir));}
 
 //LAB4 function2 2411264
 //lab5 function3 2411264 update copy_mm
 // copy_mm - 按 clone_flags 复制或共享 current 的用户地址空间（mm_struct）。
-// lab4 只有内核线程，current->mm 恒为 NULL，没有可复制的东西，所以只保留函数形态，直接返回 0（成功）；
 // 【lab5】有了用户进程后真正实现：
 //   - current->mm 为 NULL（父进程是内核线程）：子进程也没有用户地址空间，直接返回 0；
 //   - clone_flags 含 CLONE_VM：父子共享同一个 mm（线程语义），只把共享计数加 1；
@@ -363,44 +374,52 @@ static int copy_mm(uint32_t clone_flags, struct proc_struct *proc)
     struct mm_struct *mm, *oldmm = current->mm;
 
     // 父进程是内核线程：没有用户地址空间可复制
-    if (oldmm == NULL)
-    {
-        return 0;
-    }
+    if (oldmm == NULL) return 0;
     if (clone_flags & CLONE_VM)
     {
         mm = oldmm; // 共享：子进程直接使用父进程的 mm
         goto good_mm;
     }
 
+    // 以下是 fork 语义：子进程要有自己独立的地址空间，依次“新建 mm -> 新建页表 -> 复制 vma 和页”
     int ret = -E_NO_MEM;
-    if ((mm = mm_create()) == NULL)
-    {
-        goto bad_mm;
-    }
+    if ((mm = mm_create()) == NULL) goto bad_mm; // 空的 mm_struct，vma 链表为空
     // 新页目录以内核页表 boot_pgdir 为蓝本，内核部分的映射与所有进程相同
-    if (setup_pgdir(mm) != 0)
-    {
-        goto bad_pgdir_cleanup_mm;
-    }
+    if (setup_pgdir(mm) != 0) goto bad_pgdir_cleanup_mm;
+
     // 复制期间不允许别人改父进程的 vma 链表
     lock_mm(oldmm);
     {
+        // 对父进程的每个 vma：在子进程里新建同样的 vma，并把其中已映射的页逐页复制一份（见 vmm.c 的 dup_mmap）
         ret = dup_mmap(mm, oldmm);
+        // ![image](../../../.vscode/image-comment/Screenshot-2026-12-03-165813.png)
+    /*
+    虚拟地址不变，物理地址不同，所以父子之间互相看不到对方的修改。
+
+    有两点要补充：
+
+    父进程有 vma 但没映射的页，子进程也不映射（copy_range 里 PTE 无效就跳过）。
+    内核部分是共享的：
+    子进程的页表是 setup_pgdir 从 boot_pgdir 复制来的，
+    里面的内核映射（高半区的大页）指向的是内核自己的物理内存，
+    所有进程共用同一份，这是故意的，不是复制。
+     */
     }
     unlock_mm(oldmm);
 
-    if (ret != 0)
-    {
-        goto bad_dup_cleanup_mmap;
-    }
+    // 复制失败（内存不足）：跳去清理已经建立的部分
+    if (ret != 0) goto bad_dup_cleanup_mmap;
+    
 
 good_mm:
+    // 共享和复制两条路径在这里汇合：mm 的使用者多了一个（共享时 +1，新建的 mm 从 0 变成 1）
     mm_count_inc(mm);
     proc->mm = mm;
+    // proc->pgdir 存物理地址：proc_run 切换进程时直接写进 satp（硬件要的是物理页号）
     proc->pgdir = PADDR(mm->pgdir);
     return 0;
 
+// 下面是出错清理，按分配顺序的逆序释放：先释放页和页表页，再释放根页表页，最后释放 vma 和 mm
 bad_dup_cleanup_mmap:
     exit_mmap(mm); // dup_mmap 可能已复制了一部分页，先释放这些页和页表
     put_pgdir(mm);
@@ -409,7 +428,7 @@ bad_pgdir_cleanup_mm:
 bad_mm:
     return ret;
 }
-
+// ![image](../../../.vscode/image-comment/Screenshot-2026-12-03-163704.png)
 
 //lab5 function2 2411264
 /*
@@ -430,40 +449,51 @@ load_icode - 把内存中的 ELF 映像 binary（大小 size）装成当前进�
 */
 static int load_icode(unsigned char *binary, size_t size)
 {
-    if (current->mm != NULL)
-    {
-        panic("load_icode: current->mm must be empty.\n");
-    }
-
-    int ret = -E_NO_MEM;
+    // 进来时当前进程必须还没有用户地址空间（第一个用户进程是内核线程变的，mm 本来就是 NULL；
+    // 用户进程自己 exec 时，do_execve 已经先把旧 mm 释放并置空了）
+    if (current->mm != NULL) panic("load_icode: current->mm must be empty.\n");
+    int ret = -E_NO_MEM; // 默认失败原因是内存不足；后面遇到别的错误会改写 ret，再跳去 goto 链清理
     struct mm_struct *mm;
-    // 1) 新地址空间
-    if ((mm = mm_create()) == NULL)
-    {
-        goto bad_mm;
-    }
-    if (setup_pgdir(mm) != 0)
-    {
-        goto bad_pgdir_cleanup_mm;
-    }
+
+    // 1) 新地址空间：此时它还只是“一个空的 mm + 一张只有内核映射的页表”，和当前进程还没有关系，
+    //    要到第 4 步才挂到 current 上并写进 satp，所以前面任何一步失败都可以安全回滚
+    if ((mm = mm_create()) == NULL) goto bad_mm; // 空的 mm_struct，vma 链表为空
+    if (setup_pgdir(mm) != 0)  goto bad_pgdir_cleanup_mm; // 分配一页做根页表，并把 boot_pgdir 整页(4KB)复制进来
+    /*
+    为什么要复制内核页表？因为内核代码和数据（高半区）也必须在每个进程的页表里可见：trap 发生时 CPU 不会换页表，内核就在当前进程的页表下运行。复制 boot_pgdir 的 4KB，就把内核映射（那个 1GiB 大页）带进了新页表，用户映射则是后面往低地址部分添加。这些内核映射没有 PTE_U，U 态访问会出错，这就是内核受保护的原因。
+    */
 
     // 2) 解析 ELF 头和程序头表
+    // binary 指向内存里（内核镜像中）的 ELF 文件的第 0 字节，开头就是 ELF 头 struct elfhdr；
+    // 程序头表（每项 struct proghdr 描述一个段）在文件偏移 e_phoff 处，共 e_phnum 项
+    // ![image](../../../.vscode/image-comment/Screenshot-2026-12-03-144414.png)
+    // ![image](../../../.vscode/image-comment/Screenshot-2026-12-03-144449.png)
     struct elfhdr *elf = (struct elfhdr *)binary;
     struct proghdr *ph = (struct proghdr *)(binary + elf->e_phoff);
+    // 魔数 0x7F 'E' 'L' 'F'：确认这确实是一个 ELF 文件，不是随便一段数据
     if (elf->e_magic != ELF_MAGIC)
     {
         ret = -E_INVAL_ELF;
         goto bad_elf_cleanup_pgdir;
     }
 
+    // vm_flags：写进 vma 的权限（软件层面“这段地址允许做什么”）；perm：写进页表项的权限（硬件层面真正检查的位）
     uint32_t vm_flags, perm;
     struct proghdr *ph_end = ph + elf->e_phnum;
-    for (; ph < ph_end; ph++)
+    /*
+    根据 PT_LOAD 建立映射
+    Program Header Table 中，每个 PT_LOAD 表项主要包含：
+    字段	含义
+    p_offset	Segment 在 ELF 文件中的偏移量
+    p_vaddr	Segment 的目标虚拟地址
+    p_filesz	Segment 在文件中的大小
+    p_memsz	Segment 在内存中的大小
+    p_flags	读、写、执行权限
+    p_align	对齐要求
+    */
+    for (; ph < ph_end; ph++)  // 逐个扫描程序头
     {
-        if (ph->p_type != ELF_PT_LOAD)
-        {
-            continue; // 只装载需要放进内存的段
-        }
+        if (ph->p_type != ELF_PT_LOAD)  continue; // 只装载需要放进内存的段
         if (ph->p_filesz > ph->p_memsz)
         {
             ret = -E_INVAL_ELF; // 文件里的内容不可能比内存中的段还大
@@ -477,78 +507,87 @@ static int load_icode(unsigned char *binary, size_t size)
         if (vm_flags & VM_READ) perm |= PTE_R;
         if (vm_flags & VM_WRITE) perm |= (PTE_W | PTE_R);
         if (vm_flags & VM_EXEC) perm |= PTE_X;
-        if ((ret = mm_map(mm, ph->p_va, ph->p_memsz, vm_flags, NULL)) != 0)
-        {
-            goto bad_cleanup_mmap;
-        }
 
+        // a) 登记 vma：声明 [p_va, p_va + p_memsz) 是这个进程的合法地址（按 memsz，含 bss），此时还没有任何物理页
+        if ((ret = mm_map(mm, ph->p_va, ph->p_memsz, vm_flags, NULL)) != 0) goto bad_cleanup_mmap;
+
+        // b) 逐页分配物理页、建立映射、复制内容。ret 重新设回 -E_NO_MEM：这一段里失败只可能是物理页不够
+        // ![image](../../../.vscode/image-comment/Screenshot-2026-12-03-150337.png)
         ret = -E_NO_MEM;
         uintptr_t va = ph->p_va;
         uintptr_t file_end = va + ph->p_filesz; // [va, file_end)：从文件复制
         uintptr_t mem_end = va + ph->p_memsz;   // [file_end, mem_end)：bss，清零
-        uintptr_t la;
+        uintptr_t la; // la：当前处理的那一页的页首虚拟地址（linear address，必须按 4KiB 对齐）
+        // 从 p_va 所在页的页首开始（ROUNDDOWN），一页一页处理到 mem_end。
+        // 例：p_va = 0x800020 时，第一页是 0x800000，复制时要从页内偏移 0x20 开始写，前 0x20 字节保持 0
         for (la = ROUNDDOWN(va, PGSIZE); la < mem_end; la += PGSIZE)
         {
             // 理论上每段的首页可能与上一段的末页相同（链接脚本已按页对齐，正常不会发生），已映射就沿用那一页
+            // get_page：查页表，la 已有映射就返回对应的 Page，否则返回 NULL
             struct Page *page = get_page(mm->pgdir, la, NULL);
             if (page == NULL)
             {
-                if ((page = pgdir_alloc_page(mm->pgdir, la, perm)) == NULL)
-                {
-                    goto bad_cleanup_mmap;
-                }
+                // pgdir_alloc_page：alloc_page 要一页物理页 + page_insert 把 la 映射到它（带 perm 权限，含 PTE_U）
+                if ((page = pgdir_alloc_page(mm->pgdir, la, perm)) == NULL)  goto bad_cleanup_mmap;
+                // 内核通过 page2kva 得到这页的内核虚拟地址来写它；用户之后通过 la 经页表读到的是同一块物理内存
                 memset(page2kva(page), 0, PGSIZE); // 新页整页清零：bss 和页内空隙都是 0
             }
             // 本页中需要从文件复制的部分是 [max(la, va), min(la + PGSIZE, file_end))
             uintptr_t start = (la > va) ? la : va;
             uintptr_t end = (la + PGSIZE < file_end) ? la + PGSIZE : file_end;
-            if (start < end)
+            if (start < end) // 本页有内容要复制（纯 bss 页上 start >= end，什么也不复制，保持全 0）
             {
+                // 目的地：本页内存里偏移 (start - la) 处；
+                // 来源：ELF 文件里偏移 p_offset + (start - va) 处，即“这一页对应的那部分段内容”。
+                // 注意 binary 是内核镜像里的 ELF，这里是拷贝，用户程序之后改自己的数据不会影响内核里那份 ELF
                 memcpy(page2kva(page) + (start - la), binary + ph->p_offset + (start - va), end - start);
             }
         }
     }
 
     // 3) 用户栈：登记整个栈区间，先映射栈顶 4 页（本实验的用户程序用不到更多）
+    // 栈区间是 [USTACKTOP - USTACKSIZE, USTACKTOP) = [0x7FF00000, 0x80000000)，共 1MiB。
+    // 栈向低地址增长，所以先映射最高的 4 页：i=1 是 [USTACKTOP-4K, USTACKTOP)，i=4 是 [USTACKTOP-16K, USTACKTOP-12K)。
+    // VM_STACK 让 user_mem_check 对栈最低一页有额外限制（见 vmm.c）
     vm_flags = VM_READ | VM_WRITE | VM_STACK;
-    if ((ret = mm_map(mm, USTACKTOP - USTACKSIZE, USTACKSIZE, vm_flags, NULL)) != 0)
-    {
-        goto bad_cleanup_mmap;
-    }
+    if ((ret = mm_map(mm, USTACKTOP - USTACKSIZE, USTACKSIZE, vm_flags, NULL)) != 0) goto bad_cleanup_mmap;
     ret = -E_NO_MEM;
-    for (int i = 1; i <= 4; i++)
-    {
-        if (pgdir_alloc_page(mm->pgdir, USTACKTOP - i * PGSIZE, PTE_U | PTE_V | PTE_R | PTE_W) == NULL)
-        {
-            goto bad_cleanup_mmap;
-        }
-    }
+    for (int i = 1; i <= 4; i++) if (pgdir_alloc_page(mm->pgdir, USTACKTOP - i * PGSIZE, PTE_U | PTE_V | PTE_R | PTE_W) == NULL) goto bad_cleanup_mmap;
+        
 
-    // 4) 让当前进程使用新的地址空间
-    mm_count_inc(mm);
-    current->mm = mm;
-    current->pgdir = PADDR(mm->pgdir);
-    lsatp(PADDR(mm->pgdir));
-    flush_tlb();
+    // 4) 让当前进程使用新的地址空间（到这里才真正“生效”，此前的失败都能回滚）
+    mm_count_inc(mm);                 // 此刻只有 current 在用这个 mm，计数 0 -> 1
+    current->mm = mm;                 // PCB 记下用户地址空间（内核线程原来是 NULL）
+    current->pgdir = PADDR(mm->pgdir); // 页表根的物理地址，之后 proc_run 切换进程时写 satp 用
+    lsatp(PADDR(mm->pgdir));          // 立即换页表：CPU 从这一行起用新页表翻译地址。内核还能继续运行，因为新页表复制了内核映射
+    flush_tlb();                      // 清空 TLB，丢掉旧页表遗留的翻译结果
+
 
     // 5) 重设 trapframe：sret 后从 ELF 入口、在用户栈上、以 U 态开始执行
-    struct trapframe *tf = current->tf;
+    // current->tf 是 trap() 进来时设置的：指向 kernel_execve 的 ebreak 压在内核栈上的那个 trapframe。
+    // 这个 trapframe 保存的是“内核线程执行 ebreak 时”的寄存器，现在把它整个改写成“用户程序刚开始运行”的样子，
+    // 之后 __trapret 恢复它、sret 就会进入用户态（这就是 exec“进入新程序”的全部实现）
+    struct trapframe *tf = current->tf; //就是用于 ebreak 的 trapframe. 
     uintptr_t sstatus = tf->status; // 保留 sstatus 里与特权级无关的位（如 SUM）
-    memset(tf, 0, sizeof(struct trapframe));
-    tf->gpr.sp = USTACKTOP;
-    tf->epc = elf->e_entry;
+    memset(tf, 0, sizeof(struct trapframe)); // 所有通用寄存器清零：用户程序从干净状态开始（没有 argc/argv）
+    tf->gpr.sp = USTACKTOP;                  // 用户栈指针：栈顶（栈向下长，第一次 push 会落在 USTACKTOP 之下的已映射页）
+    tf->epc = elf->e_entry;                  // sret 后 PC = ELF 头记录的入口（链接得到，通常是 initcode.S 的 _start）
     // SPP=0：sret 返回 U 态；SPIE=1：sret 时 SIE <- 1，用户态开中断；SIE=0：恢复寄存器到 sret 之间不被打断
     tf->status = (sstatus & ~(SSTATUS_SPP | SSTATUS_SIE)) | SSTATUS_SPIE;
 
-    ret = 0;
+    ret = 0; // 全部成功
+
+
 out:
     return ret;
+// 失败清理链：按“最后建立的先释放”的顺序往下掉，哪一步失败就从对应标号开始释放
+// （注意 mm 还没挂到 current 上，所以失败时 current 状态不变，释放的只是这里新建的东西）
 bad_cleanup_mmap:
     exit_mmap(mm); // 释放已映射的页和页表页
 bad_elf_cleanup_pgdir:
-    put_pgdir(mm);
+    put_pgdir(mm); // 释放根页表页
 bad_pgdir_cleanup_mm:
-    mm_destroy(mm);
+    mm_destroy(mm); // 释放 vma 链表和 mm 本身
 bad_mm:
     goto out;
 }
@@ -564,49 +603,54 @@ do_execve - 用 binary 处的程序替换当前进程（sys_exec 调用；第一
 */
 int do_execve(const char *name, size_t len, unsigned char *binary, size_t size)
 {
-    struct mm_struct *mm = current->mm;
-    if (!user_mem_check(mm, (uintptr_t)name, len, 0))
-    {
-        return -E_INVAL;
-    }
-    if (len > PROC_NAME_LEN)
-    {
-        len = PROC_NAME_LEN;
-    }
-
+    //1. 检查并保存程序名.
+    struct mm_struct *mm = current->mm; // mm 是“调用者当前的”用户地址空间：第一个用户进程由内核线程发起，此时 mm == NULL；用户进程自己 exec 时非 NULL
+    if (!user_mem_check(mm, (uintptr_t)name, len, 0)) return -E_INVAL; // 检查 [name, name+len) 对调用者可读：mm 非空时要求落在某个 vma 里且可读；mm 为空（内核线程）时只要求是内核地址。 // 目的是防止用户传一个非法指针让内核去读而出错
+    if (len > PROC_NAME_LEN)  len = PROC_NAME_LEN; // 进程名最多 15 字节（PROC_NAME_LEN），超长截断
+    // local_name 是本函数的局部数组，位于当前进程的【内核栈】上（16 字节）。
+    // 为什么要先复制：name 如果指向用户空间，下面第 2 步会把旧用户地址空间释放，之后就再也读不到它了；
+    // 复制到内核栈上，释放旧空间之后仍然有效。
     char local_name[PROC_NAME_LEN + 1];
-    memset(local_name, 0, sizeof(local_name));
+    memset(local_name, 0, sizeof(local_name)); // 先清零，保证末尾有 '\0'
     memcpy(local_name, name, len);
 
+    //2.如果是用户进程自己替换, 则回收旧地址空间.
+    // “回收旧地址空间” = 释放旧的 mm：页表里所有用户映射、用户数据页、页表页、根页表页，以及 vma 和 mm_struct 本身。
+    // 内核线程没有用户地址空间（mm == NULL），所以第一个用户进程不进这个分支。
     if (mm != NULL)
     {
+        // 先切回内核自己的页表：马上要释放“当前正在使用的页表”，不能一边用一边拆
         lsatp(boot_pgdir_pa);
         flush_tlb();
+        // mm 可能被多个进程/线程共享（mm_count > 1），这里只是“我不再用它了”：计数减 1，
+        // 减到 0（没人用了）才真正释放
         if (mm_count_dec(mm) == 0)
         {
-            exit_mmap(mm);
-            put_pgdir(mm);
-            mm_destroy(mm);
+            exit_mmap(mm);   // 释放页表映射和用户数据页、二三级页表页
+            put_pgdir(mm);   // 释放根页表页
+            mm_destroy(mm);  // 释放 vma 链表和 mm_struct
         }
+        // 无论是否真的释放了，当前进程都不再拥有这个地址空间；pgdir 暂时回到内核页表（load_icode 马上会换成新的）
         current->mm = NULL;
         current->pgdir = boot_pgdir_pa;
     }
 
+    //3. 装载新程序.
     int ret;
-    if ((ret = load_icode(binary, size)) != 0)
-    {
-        goto execve_exit;
-    }
-    set_proc_name(current, local_name);
+    if ((ret = load_icode(binary, size)) != 0) goto execve_exit; //调用 load_icode 装载新程序. // load_icode 建立新的 mm 和页表、装入程序、改写 current->tf；成功返回 0
+    set_proc_name(current, local_name); // 把进程名改成新程序的名字（用的是第 1 步保存的副本）
+    // 返回 0 表示成功；真正进入新程序不是靠这个返回，而是靠 trapframe 已被改好，之后由 sret 完成
     return 0;
 
 execve_exit:
+    // 装载失败时旧地址空间已经被释放了，这个进程没有程序可以回去运行，只能结束它
     do_exit(ret);
-    panic("already exit: %e.\n", ret);
+    panic("already exit: %e.\n", ret); // do_exit 不会返回；返回到这里说明出了严重问题
 }
 
 /*
-do_wait - 等待子进程退出并回收它（sys_wait 调用；init_main 用它回收所有用户进程）。
+do_wait -
+ 等待子进程退出并回收它（sys_wait 调用；init_main 用它回收所有用户进程）。
   pid != 0：只等编号为 pid、且父进程是自己的那个子进程；pid == 0：等任意一个子进程。
   - 找到 PROC_ZOMBIE 状态的子进程：取出退出码写到 *code_store（非空时），把它从哈希表和进程关系中摘掉，
     释放内核栈和 PCB，返回 0。子进程的用户地址空间已在 do_exit 中释放，这里回收的是 do_exit 无法自己释放的部分。
@@ -620,73 +664,77 @@ do_wait - 等待子进程退出并回收它（sys_wait 调用；init_main 用它
 */
 int do_wait(int pid, int *code_store)
 {
+    /*
+    用户进程结束后要有人回收它的 PCB 和内核栈，因为进程不能释放自己正在使用的内核栈。这就是 do_wait 的角色
+    僵尸状态实际上是一种保留退出信息、等待父进程回收的中间状态
+    子进程 do_exit：释放用户地址空间 → 状态变 ZOMBIE → 唤醒父进程 → schedule 切走
+    父进程 do_wait：看到 ZOMBIE → 释放它的内核栈和 PCB → 返回
+    */
     struct mm_struct *mm = current->mm;
-    if (code_store != NULL)
-    {
-        if (!user_mem_check(mm, (uintptr_t)code_store, sizeof(int), 1))
-        {
-            return -E_INVAL;
-        }
-    }
 
+    // 如果调用者给了接收退出码的指针，先检查“它对调用者可写”：用户可能传来非法地址，
+    // 内核不能盲目往里写（badarg 测例传 0xC0000000，这里要返回 -E_INVAL 而不是出错）。
+    // 调用者是内核线程（init_main，传 NULL）时不检查
+    if (code_store != NULL)  if (!user_mem_check(mm, (uintptr_t)code_store, sizeof(int), 1)) return -E_INVAL;
+    
     struct proc_struct *proc;
-    bool intr_flag, haskid;
-repeat:
+    bool intr_flag, haskid; // haskid：是否存在“符合条件的子进程”（不管它退出没退出）
+
+repeat: // 睡醒之后回到这里，重新扫描一遍子进程
     haskid = 0;
+    // —— 第一步：找符合条件的子进程，看有没有已经变成僵尸（PROC_ZOMBIE，已退出但等待回收）的 ——
     if (pid != 0)
     {
+        // 指定 pid：只等这一个，并且它的父进程必须是自己，不能回收别人的孩子
         proc = find_proc(pid);
         if (proc != NULL && proc->parent == current)
         {
             haskid = 1;
-            if (proc->state == PROC_ZOMBIE)
-            {
-                goto found;
-            }
+            if (proc->state == PROC_ZOMBIE) goto found; // 已经是僵尸，去回收
         }
     }
     else
     {
-        // 沿着“最年轻的子进程 cptr -> 更老的兄弟 optr”遍历所有子进程
+        // pid == 0：等任意子进程。沿着“最年轻的子进程 cptr -> 更老的兄弟 optr”遍历所有子进程，找第一个僵尸
         proc = current->cptr;
         for (; proc != NULL; proc = proc->optr)
         {
             haskid = 1;
-            if (proc->state == PROC_ZOMBIE)
-            {
-                goto found;
-            }
+            if (proc->state == PROC_ZOMBIE) goto found;
         }
     }
+    // —— 第二步：没有僵尸。有子进程就睡觉等它们退出；一个子进程都没有就报错 ——
     if (haskid)
     {
+        // 有子进程但都还在运行：把自己设为睡眠，并记录“我在等子进程”（WT_CHILD），然后让出 CPU。
+        // 子进程在 do_exit 里看到父进程 wait_state == WT_CHILD，就会 wakeup_proc 唤醒这里
         current->state = PROC_SLEEPING;
         current->wait_state = WT_CHILD;
         schedule();
-        if (current->flags & PF_EXITING)
-        {
-            do_exit(-E_KILLED);
-        }
-        goto repeat;
+        // 被唤醒后先检查自己是不是在睡眠期间被 kill 了（kill 只是置 PF_EXITING 标志），是的话就不用等了，直接退出
+        if (current->flags & PF_EXITING) do_exit(-E_KILLED);
+        goto repeat; // 否则回去重新扫描：被唤醒不一定意味着等的那个孩子已经成了僵尸
     }
-    return -E_BAD_PROC;
+    return -E_BAD_PROC; // 根本没有符合条件的子进程：init_main 的 while 循环就靠这个返回值结束
 
 found:
-    if (proc == idleproc || proc == initproc)
-    {
-        panic("wait idleproc or initproc.\n");
-    }
-    if (code_store != NULL)
-    {
-        *code_store = proc->exit_code;
-    }
+    // idleproc、initproc 是系统的根，没有真正的“父进程”来回收，不应该被 wait 到
+    if (proc == idleproc || proc == initproc) panic("wait idleproc or initproc.\n");
+    
+    // 把子进程的退出码交给调用者（do_exit 时已存进 proc->exit_code）
+    if (code_store != NULL) *code_store = proc->exit_code;
+    
     // 摘链表和 nr_process-- 要一起完成，不能被打断
     local_intr_save(intr_flag);
     {
-        unhash_proc(proc);
-        remove_links(proc);
+        unhash_proc(proc);   // 从 pid 哈希表摘掉
+        remove_links(proc);  // 从 proc_list 和父子/兄弟指针链上摘掉，并 nr_process--
     }
     local_intr_restore(intr_flag);
+
+    // 释放“进程自己无法释放”的资源：它的内核栈和 PCB。
+    // 子进程退出时（do_exit）只能释放用户地址空间；内核栈是它运行 do_exit 时正在使用的，PCB 也还要给父进程读退出码，
+    // 所以必须由父进程在这里回收。这就是“僵尸”存在的原因
     put_kstack(proc);
     kfree(proc);
     return 0;
@@ -708,8 +756,15 @@ static void copy_thread(struct proc_struct *proc, uintptr_t esp, struct trapfram
     // a0 是返回值寄存器：子进程/线程从 fork 返回 0，以区别于父进程拿到的子 pid
     proc->tf->gpr.a0 = 0;
     // esp 为 0 表示内核线程：sret 之后就在 trapframe 下方继续用这块内核栈（栈向低地址增长）
+    // 【lab5】esp 非 0 表示 fork 出的用户进程：sys_fork 传来的是父进程 trap 时的用户栈指针（tf->gpr.sp），
+    // 子进程 sret 回用户态后就用它。因为 dup_mmap 把父进程的栈页原样复制了一份，
+    // 同样的虚拟地址在子进程里指向内容相同的另一块物理页，所以子进程的栈内容和父进程一致、互不影响
     proc->tf->gpr.sp = (esp == 0) ? (uintptr_t)proc->tf : esp;
+    // 注意 tf->epc 和 tf->status 没改，都继承自模板：fork 的子进程因此从“ecall 的下一条指令”继续运行
+    // （exception_handler 已经把 epc 加了 4），并保持 SPP=0，回到用户态
 
+    // 第一次被调度时，switch_to 恢复这个 context：ret 跳到 ra=forkret，sp 指向 trapframe；
+    // forkret 再调用 forkrets(tf)，由 __trapret 按 trapframe 恢复寄存器并 sret
     proc->context.ra = (uintptr_t)forkret;
     proc->context.sp = (uintptr_t)(proc->tf);
 }
@@ -729,12 +784,15 @@ get_pid + hash_proc + 挂入 proc_list（关中断保护）-> wakeup_proc 置为
 //    把子进程接到父进程的子进程链（cptr）和兄弟链（optr/yptr）上，do_wait / do_exit 靠这些指针找子进程。
 int do_fork(uint32_t clone_flags, uintptr_t stack, struct trapframe *tf)
 {
+
+    // ![image](../../../.vscode/image-comment/Screenshot-2026-12-03-170724.png)
     int ret = -E_NO_FREE_PROC;
     struct proc_struct *proc;
     if (nr_process >= MAX_PROCESS) goto fork_out;
     ret = -E_NO_MEM;
 
     // 1. 分配并初始化 PCB，父进程是调用者
+    // （alloc_proc 把所有字段设为“空”的初始值，pid=-1、state=UNINIT、pgdir=boot_pgdir_pa 等）
     if ((proc = alloc_proc()) == NULL) goto fork_out;
     proc->parent = current;
     // 【lab5】正在 fork 的父进程一定是在运行的，不可能处于 do_wait 的睡眠中
@@ -763,11 +821,15 @@ int do_fork(uint32_t clone_flags, uintptr_t stack, struct trapframe *tf)
     // 6. 资源都就绪后才设为 RUNNABLE，调度器才可能选中它
     wakeup_proc(proc);
 
-    // 7. 父进程得到子 pid
+    // 7. 父进程得到子 pid（子进程则在 copy_thread 里被设成返回 0）
     ret = proc->pid;
+
+
 fork_out:
     return ret;
 
+// 出错清理：按分配顺序的逆序释放。copy_mm 失败时，kstack 和 PCB 已经分配过，所以先释放 kstack 再释放 PCB
+// （copy_mm 自己失败时会在内部清理好 mm 和页表，这里不必再管）
 bad_fork_cleanup_kstack:
     put_kstack(proc);
 bad_fork_cleanup_proc:
@@ -952,25 +1014,32 @@ exception_handler 识别到 a7 == 10 的内核断点后调用 syscall() -> sys_e
 成功时不会返回；只有 do_execve 在装载前就失败（返回错误码）时，才会带着 a0 中的错误码回到这里。
 指针和长度都是 64 位，必须用 ld 读取（用 lw 会截掉高 32 位，内核地址 0xffffffffc0xxxxxx 就被读坏了）。
 */
-static int
-kernel_execve(const char *name, unsigned char *binary, size_t size)
+static int kernel_execve(const char *name, unsigned char *binary, size_t size)
 {
+    // len：程序名的长度（不含结尾 '\0'）。ret 接收返回值；两者都用 int64_t，因为后面用 ld/sd 按 64 位读写
     int64_t ret = 0, len = strlen(name);
+    // 内联汇编：把 5 个值装进寄存器 a0~a4，a7 放暗号，再执行 ebreak。
+    // "m" 表示“值在内存里（这几个局部变量在内核栈上）”，所以先用 ld 把它们读进寄存器；"i" 表示编译期常量，用 li 直接装入。
+    // 最后的 clobber 列表告诉编译器：这段汇编会改 a0~a4、a7 和内存，别把它自己的变量放在这些寄存器里
     asm volatile(
-        "li a0, %1\n"
-        "ld a1, %2\n"
-        "ld a2, %3\n"
-        "ld a3, %4\n"
-        "ld a4, %5\n"
-        "li a7, 10\n"
+        "li a0, %1\n" //SYS_exec 系统调用号
+        "ld a1, %2\n" //name：程序名字符串的地址
+        "ld a2, %3\n" //len：程序名长度
+        "ld a3, %4\n" //elf 映像在内存的地址.
+        "ld a4, %5\n" //size：映像的大小
+        "li a7, 10\n" //暗号 10：告诉 exception_handler “这次 ebreak 是 kernel_execve，不是普通断点”
         ".option push\n"
         ".option norvc\n" // 强制 4 字节的 ebreak：exception_handler 固定让 epc + 4
-        "ebreak\n"
+
+        "ebreak\n" //硬件提供 scause=3. 进入 __alltraps → trap() → exception_handler
+
         ".option pop\n"
-        "sd a0, %0\n"
+        "sd a0, %0\n" //这行只在 exec 失败时才会执行到：成功的话，这个函数永远不会返回（整个内核栈都会被丢弃）。
         : "=m"(ret)
         : "i"(SYS_exec), "m"(name), "m"(len), "m"(binary), "m"(size)
         : "memory", "a0", "a1", "a2", "a3", "a4", "a7");
+
+    // 走到这里说明 exec 失败了（成功的话 ebreak 之后永远不会回来）：把错误码打印并返回给 user_main，由它 panic
     cprintf("ret = %d\n", (int)ret);
     return (int)ret;
 }
@@ -979,40 +1048,37 @@ kernel_execve(const char *name, unsigned char *binary, size_t size)
 // initproc 创建的内核线程（pid 2）：用 kernel_execve 把自己换成用户程序。
 // make build-<程序名> / grade 时用 -DTEST=<程序名> 指定执行哪个用户程序（TESTSTART/TESTSIZE 是该程序被链接进内核镜像的起始地址和大小），
 // 默认执行 exit 程序。kernel_execve 成功不会返回，返回就说明失败了。
-static int
-user_main(void *arg)
+static int user_main(void *arg)
 {
 #ifdef TEST
     KERNEL_EXECVE2(TEST, TESTSTART, TESTSIZE);
 #else
-    KERNEL_EXECVE(exit);
+    KERNEL_EXECVE(exit); //给出程序在内核镜像里的起始地址和大小，调用 kernel_execve。
 #endif
     panic("user_main execve failed.\n");
 }
 
 // init_main - the second kernel thread used to create user_main kernel threads
-// 【lab4】第二个内核线程（pid=1，initproc）的函数体：打印自己的 pid、名字和传进来的参数后返回。
 // 【lab5】改为：创建 user_main 线程（它会变成第一个用户进程），然后循环 do_wait 回收所有子进程
 //（孤儿进程会过继给 initproc），直到没有子进程为止；最后检查进程关系和内存都恢复到了创建用户进程之前的状态：
 //   - initproc 没有子进程、也没有兄弟，系统里只剩 idleproc 和 initproc（nr_process == 2），proc_list 里只剩 initproc；
 //   - 空闲物理页数和 kmalloc 已分配的字节数与创建前相同，说明所有用户进程的页、页表、内核栈和 PCB 都已释放，没有泄漏。
 static int init_main(void *arg)
 {
+    // 先记下“创建用户进程之前”的空闲页数和 kmalloc 已分配量，最后用来检查有没有泄漏
     size_t nr_free_pages_store = nr_free_pages();
     size_t kernel_allocated_store = kallocated();
 
-    int pid = kernel_thread(user_main, NULL, 0);
-    if (pid <= 0)
-    {
-        panic("create user_main failed.\n");
-    }
-
+    // 创建 pid 2 的内核线程。注意此刻只是创建并设为 RUNNABLE，它还没有运行；
+    // 等 initproc 调用 schedule（见下面循环里 do_wait 睡眠）时，它才会运行并变身为用户进程
+    int pid = kernel_thread(user_main, NULL, 0); //创建 pid 2 的内核线程
+    if (pid <= 0) panic("create user_main failed.\n");
+    
     // do_wait(0) 回收一个子进程返回 0；没有子进程可等时返回 -E_BAD_PROC，循环结束
-    while (do_wait(0, NULL) == 0)
-    {
-        schedule();
-    }
-
+    //就是回收所有子进程. 
+    while (do_wait(0, NULL) == 0) schedule();
+    
+    //全部回收后断言没有残留，打印 all user-mode processes have quit.
     cprintf("all user-mode processes have quit.\n");
     assert(initproc->cptr == NULL && initproc->yptr == NULL && initproc->optr == NULL);
     assert(nr_process == 2);
@@ -1081,6 +1147,11 @@ void cpu_idle(void)
         }
     }
 }
+
+/*
+第一个用户进程的创建: 
+// ![image](../../../.vscode/image-comment/Screenshot-2026-12-03-160016.png)
+*/
 
 
 /* ------------- process/thread mechanism design&implementation -------------

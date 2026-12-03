@@ -7,6 +7,8 @@
 这些用户程序依赖的系统调用接口都封装在 user/libs/ulib.c 里。
 它们的设计方式很朴素：
 用户代码调用的是普通 C 函数，底层真正做事的是 sys_* 系统调用封装。
+所以库函数本身不特权，
+它只负责把请求按约定格式交给内核。真正的特权工作在 ecall 之后由内核完成。
 */
 
 void exit(int error_code) 
@@ -26,3 +28,8 @@ int getpid(void) {return sys_getpid();}
 //print_pgdir - print the PDT&PT
 void print_pgdir(void) {  sys_pgdir();}
 
+// ![image](../../../.vscode/image-comment/Screenshot-2026-12-02-140634.png)
+
+/*
+
+*/

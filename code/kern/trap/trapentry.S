@@ -178,17 +178,23 @@ __alltraps:
     #trap.c 里的 void trap(struct trapframe *tf) 编译后会导出同名全局符号 trap(C 语言不改名,C++ 才会)。链接时链接器把这两个 trap 对上并填好跳转偏移。
     # sp should be the same as before "jal trap"
 
+
+
     .globl __trapret
 __trapret:
     RESTORE_ALL
     # return from supervisor call
     sret #这是一条特权指令，用于从S模式返回；返回到 U 态还是 S 态由 sstatus.SPP 决定
 
+
+
     .globl forkrets
 forkrets:
     # set stack to this new process's trapframe
     move sp, a0
     j __trapret
+
+
 
     # 【lab5 新增，T2 2411264】kernel_execve_ret(struct trapframe *tf, uintptr_t kstacktop)
     # kernel_execve 用 ebreak 陷入内核，这次 trap 的 trapframe 压在内核线程当时的栈中间；
@@ -198,17 +204,21 @@ forkrets:
     # 目标地址比源地址高、两块区域可能重叠，所以从高地址（第 35 个字）往低地址复制。
     .globl kernel_execve_ret
 kernel_execve_ret:
-    addi a1, a1, -36*REGBYTES   # a1 = 栈顶下方放 trapframe 的位置
-    li t0, 35*REGBYTES
-1:
-    add t1, a0, t0
-    LOAD t2, 0(t1)
-    add t1, a1, t0
-    STORE t2, 0(t1)
-    addi t0, t0, -REGBYTES
-    bgez t0, 1b
-    move sp, a1
-    j __trapret
+    # 参数（C 调用约定）：a0 = 源 trapframe 的地址（ebreak 那次 trap 压在栈中间的那个），a1 = 本进程内核栈的栈顶
+    addi a1, a1, -36*REGBYTES   # a1 = 栈顶下方放 trapframe 的位置（trapframe 共 36 个字：32 个通用寄存器 + status/epc/tval/cause）
+    li t0, 35*REGBYTES          # t0 = 当前要复制的字的偏移，从最后一个字（第 35 个）开始
+1:                              # 数字标号 1：循环开头（"bgez t0, 1b" 的 b 表示向后跳到最近的标号 1）
+    add t1, a0, t0              # t1 = 源地址 + 偏移
+    LOAD t2, 0(t1)              # 从源 trapframe 读一个字
+    add t1, a1, t0              # t1 = 目标地址 + 偏移
+    STORE t2, 0(t1)             # 写到栈顶的新位置
+    addi t0, t0, -REGBYTES      # 偏移减一个字：往低地址方向走
+    bgez t0, 1b                 # 偏移 >= 0 就继续，减到负数说明 36 个字都复制完了
+    move sp, a1                 # sp 指向搬好的 trapframe：之后 __trapret 从 sp 取寄存器
+    j __trapret                 # 走正常的 trap 返回路径：RESTORE_ALL（会设置 sscratch）+ sret，进入用户态
+
+
+
 
 
 # about 函数传参（RISCV)

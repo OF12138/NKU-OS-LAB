@@ -3,6 +3,13 @@
 
 #define T_SYSCALL           0x80
 
+/*
+系统调用是用户态程序获得内核服务的标准入口。
+用户程序并不直接操作内核数据结构，而是先把系统调用号和参数放入约定位置，
+再通过 ecall 进入异常处理流程，由内核根据当前进程的 trapframe 完成分发
+*/
+
+
 /* syscall number */
 #define SYS_exit            1
 #define SYS_fork            2

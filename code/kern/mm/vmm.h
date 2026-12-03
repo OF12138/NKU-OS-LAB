@@ -37,8 +37,7 @@ struct vma_struct
 };
 
 // 从链表节点 le 反推出它所在的 vma_struct（container_of 的写法，与 le2page、le2proc 同理）
-#define le2vma(le, member) \
-    to_struct((le), struct vma_struct, member)
+#define le2vma(le, member)  to_struct((le), struct vma_struct, member)
 
 // vm_flags 的取值（按位或组合）：
 #define VM_READ 0x00000001  // 可读
@@ -58,6 +57,10 @@ struct mm_struct
     int mm_count;                  // the number ofprocess which shared the mm  共享这个 mm 的进程/线程个数（引用计数），mm_destroy 要求它为 0
     lock_t mm_lock;                // mutex for using dup_mmap fun to duplicat the mm  复制 mm（dup_mmap）时用的互斥锁
 };
+
+
+
+
 
 // find_vma - 查找包含地址 addr 的 vma，没有则返回 NULL（vmm.c）
 struct vma_struct *find_vma(struct mm_struct *mm, uintptr_t addr);

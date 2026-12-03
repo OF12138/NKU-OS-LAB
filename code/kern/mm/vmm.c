@@ -258,19 +258,24 @@ dup_mmap - fork 时把父进程地址空间 from 的内容复制到子进程的�
 int dup_mmap(struct mm_struct *to, struct mm_struct *from)
 {
     assert(to != NULL && from != NULL);
+    // list 是父进程 vma 链表的头（哨兵），le 是遍历用的游标；list_prev 从链表尾往前走，回到 list 时遍历结束
     list_entry_t *list = &(from->mmap_list), *le = list;
     while ((le = list_prev(le)) != list)
     {
         struct vma_struct *vma, *nvma;
-        vma = le2vma(le, list_link);
+        vma = le2vma(le, list_link); // 由链表节点反推出它所在的 vma（父进程的）
+        // 第一步：在子进程里新建一个同样范围、同样权限的 vma（“策略层”：子进程也允许访问这段地址）
         nvma = vma_create(vma->vm_start, vma->vm_end, vma->vm_flags);
         if (nvma == NULL)
         {
-            return -E_NO_MEM;
+            return -E_NO_MEM; // 已复制的部分由调用者 copy_mm 清理
         }
 
+        // 挂进子进程的 mm（同时设置 nvma->vm_mm、按起点排序、map_count++）
         insert_vma_struct(to, nvma);
 
+        // 第二步：复制这段地址里已经映射的物理页（“机制层”：真正的页表项和数据页）
+        // share = 0：为子进程分配新物理页并复制内容（父子互不影响）；Challenge 的 COW 会改成 share = 1，先共享、写时再复制
         bool share = 0;
         if (copy_range(to->pgdir, from->pgdir, vma->vm_start, vma->vm_end, share) != 0)
         {
