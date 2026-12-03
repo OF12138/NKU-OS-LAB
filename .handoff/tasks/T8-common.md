@@ -1,5 +1,5 @@
 # T8 公共章节；Challenge 2：用户程序何时加载
-- 负责人：nagilix    DDL：12-05    状态：进行中    依赖：测试截图依赖 T1～T4
+- 负责人：nagilix    DDL：12-05    状态：完成    依赖：测试截图依赖 T1～T4
 - 主要文件：report/sections/T8-*, report/images/T8-*
 
 ## 要求
@@ -12,18 +12,25 @@
 - 12-02：已拉取最新 `lab5`（`51264f8`，含 T1 代码及 T2/T3 代码与报告），完成静态内容全面校准：
   1. `report/sections/T8-load.md`：校准因 `Makefile` 新增 `-fnon-call-exceptions` 与 `proc.c` 补入 T2/T3 实现而偏移的全部源码行号（`Makefile:187-196,250-252,269-270,310-316,347-348,370-377`，`proc.c:431-554,513-525,793-811,825-846,852-861`），修正 `load_icode` 为“一次性映射全部段页与栈顶 4 页、无按需调页”及 `kernel_execve` 经 `ebreak` + `kernel_execve_ret` 完整链路；
   2. `report/sections/T8-common.md`：在实验目的、实验环境（补 `-fnon-call-exceptions`）、评测原理（校准 `Makefile:370-377`）及 AI 协作经验中同步融入 T1-T3 真实实现与调测结论（`kernel_execve_ret`/`dup_mmap` 补齐、gcc 15 除零优化排查、SLOB 缓存 3 页定位）。
-- 下一步：待 lyp 合入 T4（`do_exit`/`do_yield`/`do_kill`）后，在统一 QEMU 4.1.1 下实测 `make qemu` 与 `make grade`，渲染生成 `report/images/T8-qemu-run.png` 与 `report/images/T8-make-grade.png` 替换 `T8-common.md` 占位，即可将 T8 标为「完成」。
+- 12-03：拉取最新 `lab5`（`c497f41`，T1-T4 全部合入）完成收尾：
+  1. `report/sections/T8-load.md`：对照合入 T4 后的 `code/kern/process/proc.c` 重新校准后移源码行号（`KERNEL_EXECVE`/`KERNEL_EXECVE2`：`923-941`、`kernel_execve`：`955-976`、`user_main`：`982-991`）；
+  2. 在统一环境（QEMU 4.1.1 / OpenSBI v0.4，GCC 15.1.0）下实测 `make` 零警告、`make qemu` 正常通过 `exit` 与 `init check memory pass.`、`make grade` 13 项全过 **130/130**；
+  3. 生成并视觉核验 `report/images/T8-qemu-run.png`（911x1668）与 `report/images/T8-make-grade.png`（921x1182），替换 `report/sections/T8-common.md` 全部 `【待补】` 占位并补充 T1 `sys_pgdir` 只读遍历与 T4 链表不变量自查等 AI 协作经验。
+- 下一步：T8 全部交付物已完成并核验，待 openfar（T9）合并进 `report/report.md`。
 
 ## 关键决策与结论
 - **Challenge 2 结论要点**：用户程序在构建期先按 `tools/user.ld`（`0x800020`）链成独立 ELF `obj/__user_<prog>.out`，再由 `Makefile:248` 的 `ld --format=binary` 作为原始字节流封装进内核 `.data` 段（受 `--gc-sections` 与 `-DTESTSTART` 控制裁剪），最终在 **QEMU 启动复位期**由 `-device loader` 随 `bin/ucore.img` 一次性预先载入物理内存 `0x80200000`（`page_init` 将 `end` 之前标为 `PG_reserved` 常驻保留），运行期 `load_icode` 仅做内存到内存拷贝，以此在尚未实现磁盘驱动、文件系统（Lab 8）与按需调页的阶段聚焦进程管理核心闭环。
 - **评测分值核对结论**：逐行核查 `code/tools/grade.sh:320-443` 确认，尽管脚本中间遗留了 `pts=10`、`pts=15` 赋值，但全部 13 个 `run_test` 均调用 `-check default_check`，函数内部固定设置 `pts=7`（`check result`）与 `pts=3`（`check output`），故单项均为 10 分，满分 **130/130**。
-- **环境表说明**：本人登记为 `Antigravity（终端 Agent）` + `Gemini 4 Carbon`；张远、李云鹏沿用 Lab 4 工具与模型登记，若后续有变可在集成前同步更新。
+- **环境表说明**：本人登记为 `Antigravity（终端 Agent）` + `Gemini 4 Carbon / Gemini 4 Neon`；张远、李云鹏沿用 Lab 4 工具与模型登记，若后续有变可在集成前同步更新。
 
 ## 验证结果
-- 12-02 源码行号逐一对照当前 `lab5`（`51264f8`）重新核实无误：`Makefile:89,176-179,187-196,250-252,269-270,310-316,347-348,370-377`、`tools/kernel.ld:40-58`、`tools/user.ld:4-38`、`kern/init/entry.S:89-109`、`kern/mm/pmm.c:168-184`、`kern/process/proc.c:431-554,513-525,793-811,825-846,852-861`、`libs/elf.h:9-46`、`tools/inject.py:149-168`、`tools/grade.sh:315,320-443`。
-- 格式自检：Zero Emoji、禁用 `<center>`、禁用半角波浪号范围、Markdownlint 规范核查全部通过。
+- 12-03 最终验证：
+  - 源码行号对照 `c497f41` 全部核实无误（`proc.c:431-554,513-525,923-941,955-976,982-991`，`Makefile:89,187-196,250-252,269-270,310-316,347-348,370-377`）；
+  - 统一环境实测：`make` 零警告、`make qemu` 输出 `waitpid 3 ok.` / `exit pass.` / `all user-mode processes have quit.` / `init check memory pass.`、`make grade` 13/13 项 `OK`、总分 **130/130**；
+  - 截图视觉核验：`report/images/T8-qemu-run.png`、`report/images/T8-make-grade.png` 清晰无裁切、无本地绝对路径泄漏；Markdown 格式、零波浪号范围与无 `【待补】` 残留自检通过。
 
 ## 迭代素材
 - `grade.sh` 总分核算排查：初看 `grade.sh:354,401,427` 存在 `pts=10` 与 `pts=15` 分段赋值，进一步追踪 `run_test -> check_result -> default_check` 调用链发现 `default_check` 每次均覆盖为 `pts=7` + `pts=3`（仅当 `.qemu.out` 为空触发前置 `fail` 时才会用到外层 `pts`），确认 13 个用户测例正常通过时总分为 `13 * 10 = 130` 分，避免在报告中误算总分。
+- 12-03 `make grade` 实测并发干扰排查：在 WSL2 宿主同时并发跑其他重命令时，`grade.sh` 的 `sleep 1` + GDB 附加与 `touch proc.c` 偶发造成单个测例未及时切入目标程序（123/130）→ 在无并发干扰下单独执行 `make grade` 稳定复现 13 项全过 130/130，且 `make qemu` 捕获需经 PTY（`pty.openpty()`）避免串口缓冲截断。
 
 ## 留言
