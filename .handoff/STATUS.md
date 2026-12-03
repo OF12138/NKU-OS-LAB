@@ -11,7 +11,7 @@
 | T2 | 功能模块二：创建加载第一个用户进程（init_main、user_main、kernel_execve、do_execve、load_icode、do_wait 等） | openfar | 12-03 | 完成 | code/kern/process/proc.c, report/sections/T2-* |
 | T3 | 功能模块三：复制用户进程（do_fork、copy_mm、dup_mmap、copy_range） | openfar | 12-04 | 完成 | code/kern/process/proc.c, code/kern/mm/vmm.c, code/kern/mm/pmm.c, report/sections/T3-* |
 | T4 | 功能模块四：do_exit、do_yield、do_kill | lyp | 12-04 | 完成 | code/kern/process/proc.c, report/sections/T4-* |
-| T5 | Challenge 1：Copy on Write 与 Dirty COW | openfar | 12-05 | 待开始 | code/kern/mm/*, code/kern/trap/trap.c, code/user/*, report/sections/T5-* |
+| T5 | Challenge 1：Copy on Write 与 Dirty COW | openfar | 12-05 | 完成 | code/kern/mm/*, code/kern/trap/trap.c, code/user/*, report/sections/T5-* |
 | T6 | 分支任务：双 gdb 观察 ecall 与 sret | lyp | 12-05 | 待开始 | report/sections/T6-*, report/images/T6-* |
 | T7 | 整体逻辑分析；知识点与 OS 原理对应 | nagilix | 12-05 | 完成 | report/sections/T7-* |
 | T8 | 公共章节；Challenge 2：用户程序何时加载 | nagilix | 12-05 | 完成 | report/sections/T8-*, report/images/T8-* |
@@ -21,7 +21,7 @@
 - make qemu ⬜   make grade ⬜   report.md 已合并 ⬜   prompt.md 已合并 ⬜
 
 ## 全组须知
-- 代码（12-03）：T1～T4 已全部提交，lab5 分支 make 零警告、make grade 130/130（openfar 复核）；`sys_pgdir` 输出真实页表。T5（COW）会改 pmm.c、vmm.c、trap.c 的缺页处理。
+- 代码（12-03）：T1～T4 已全部提交，lab5 分支 make 零警告、make grade 130/130（openfar 复核）；`sys_pgdir` 输出真实页表。T5（12-03）：COW 默认开启（`make COW=0` 关闭），fork 后可写页只读共享、写缺页时复制；新增系统调用 `SYS_cowctl = 32` 和用户程序 cowtest、dirtycow，`make grade` 仍 130/130。
 - 时钟中断（T0 已改）：lab3 的“打印 10 次后关机”已改为每 100 次时钟中断给 `current` 置 `need_resched`，用户进程靠它被抢占（spin 测例依赖这一点）。
 - 评测：`tools/grade.sh` + `tools/inject.py` 在 `proc_init()` 末尾注入 Process Create、在 `init_main()` 开头注入 Syscall 与 Process Control 三个测例，并用 exit、spin、forktest 等用户程序检查输出；输出里还要求 `memory management: default_pmm_manager`（所以 lab2 部分填的是 First-Fit）。注入的测例引用 `do_yield`、`do_kill`、`do_wait`，T2、T4 完成前 `make grade` 链接不过。不要改 `tools/` 下的评测文件和这几个函数的名字。
 - 标记注释（`lab2`、`lab3`、`lab4`、`lab5 functionN YOUR CODE`）保留，`YOUR CODE` 替换为实现者学号；已有的学习注释尽量保留。
