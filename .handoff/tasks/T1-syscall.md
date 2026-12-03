@@ -37,3 +37,4 @@
   - `sys_pgdir`：框架删掉了 `print_pgdir`（pmm.h 只有声明），这里直接返回 0；pgdir 测例只检查用户程序自己的输出。
   - 用户指针检查放在 do_* 里：`do_wait` 检查 `code_store` 可写（badarg 传 0xC0000000），`do_execve` 检查 `name` 可读。
   - 迭代素材：评测要求编号 0 返回 `-E_INVAL` 而不是 panic；`test_lab5_syscall` 把 epc 设为 0x1000（未映射），所以 ecall 分支不能像 lab3 那样读指令判断长度，只能固定 +4。
+- [openfar 12-03] 审核通过：`sys_pgdir` 的 Sv39 遍历正确，代码合并后 `make grade` 130/130。小改两处：section 的「最终提示词」原来内联了一份与 prompt 文件不完全一致的拷贝，改成 `<!-- include:T1-syscall.prompt.md -->`（合并脚本会展开，提示词只维护一份）；本地学习注释合并时 syscall.c 有冲突，保留了你的 `sys_pgdir` 实现。

@@ -21,7 +21,7 @@
 - make qemu ⬜   make grade ⬜   report.md 已合并 ⬜   prompt.md 已合并 ⬜
 
 ## 全组须知
-- 代码（12-02）：T1/T4 本地完成并验证，make 零警告、QEMU 4.1.1 / OpenSBI v0.4、make grade 130/130；补齐真实 pgdir 输出。本轮尚未提交/推送，T1/T4 section 与提示词待 openfar 合并；不应再使用“缺 do_yield/do_kill 无法链接”的旧结论。
+- 代码（12-03）：T1～T4 已全部提交，lab5 分支 make 零警告、make grade 130/130（openfar 复核）；`sys_pgdir` 输出真实页表。T5（COW）会改 pmm.c、vmm.c、trap.c 的缺页处理。
 - 时钟中断（T0 已改）：lab3 的“打印 10 次后关机”已改为每 100 次时钟中断给 `current` 置 `need_resched`，用户进程靠它被抢占（spin 测例依赖这一点）。
 - 评测：`tools/grade.sh` + `tools/inject.py` 在 `proc_init()` 末尾注入 Process Create、在 `init_main()` 开头注入 Syscall 与 Process Control 三个测例，并用 exit、spin、forktest 等用户程序检查输出；输出里还要求 `memory management: default_pmm_manager`（所以 lab2 部分填的是 First-Fit）。注入的测例引用 `do_yield`、`do_kill`、`do_wait`，T2、T4 完成前 `make grade` 链接不过。不要改 `tools/` 下的评测文件和这几个函数的名字。
 - 标记注释（`lab2`、`lab3`、`lab4`、`lab5 functionN YOUR CODE`）保留，`YOUR CODE` 替换为实现者学号；已有的学习注释尽量保留。

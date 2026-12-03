@@ -37,3 +37,4 @@
   - `do_exit`：idleproc/initproc 不能退出（panic）；有 mm 时先 `lsatp(boot_pgdir_pa)`，`mm_count_dec` 到 0 再 `exit_mmap`、`put_pgdir`、`mm_destroy`，`current->mm = NULL`；置 `PROC_ZOMBIE`、`exit_code`；关中断：父进程 `wait_state == WT_CHILD` 则 `wakeup_proc(parent)`，把自己的子进程全部过继给 initproc（维护 cptr/optr/yptr，若过继的是僵尸且 initproc 在等则唤醒 initproc）；最后 `schedule()`，不会返回。内核栈和 PCB 由父进程在 `do_wait` 里释放。
   - `do_kill(pid)`：找不到返回 `-E_INVAL`（评测 `do_kill(-1)`）；已经在退出中返回 `-E_KILLED`；否则置 `PF_EXITING`，目标 `wait_state & WT_INTERRUPTED` 时 `wakeup_proc` 叫醒它，返回 0。被杀进程在 `trap()` 返回用户态前或 `do_wait` 醒来后调用 `do_exit(-E_KILLED)`。
   - `do_yield`：`current->need_resched = 1`，返回 0。
+- [openfar 12-03] 审核通过：do_exit/do_yield/do_kill 与 T2 的 do_wait 约定一致，过继时清新头 yptr 的修正很好；`make grade` 130/130。小改两处：section「最终提示词」改为 `<!-- include:T4-exit-kill.prompt.md -->`；小标题「为什么保留僵尸状态」去掉多余的加粗。「当前进度」里“未提交/推送”已过时，你下次更新时顺手改掉即可。
