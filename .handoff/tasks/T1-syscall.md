@@ -38,3 +38,4 @@
   - 用户指针检查放在 do_* 里：`do_wait` 检查 `code_store` 可写（badarg 传 0xC0000000），`do_execve` 检查 `name` 可读。
   - 迭代素材：评测要求编号 0 返回 `-E_INVAL` 而不是 panic；`test_lab5_syscall` 把 epc 设为 0x1000（未映射），所以 ecall 分支不能像 lab3 那样读指令判断长度，只能固定 +4。
 - [openfar 12-03] 审核通过：`sys_pgdir` 的 Sv39 遍历正确，代码合并后 `make grade` 130/130。小改两处：section 的「最终提示词」原来内联了一份与 prompt 文件不完全一致的拷贝，改成 `<!-- include:T1-syscall.prompt.md -->`（合并脚本会展开，提示词只维护一份）；本地学习注释合并时 syscall.c 有冲突，保留了你的 `sys_pgdir` 实现。
+- [openfar 12-03] T5（COW）改了你主要文件中的两处：`trap.c` 的 `exception_handler` 把 `CAUSE_STORE_PAGE_FAULT` 拆成单独的 case，先交给 `do_pgfault` 处理写 COW 页（成功直接 return，失败落入原来的访存错误分支）；`syscall.c` 新增 `sys_cowctl`（`SYS_cowctl = 32`）。`make grade` 仍 130/130。
