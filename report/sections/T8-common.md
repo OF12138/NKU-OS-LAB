@@ -23,7 +23,7 @@
 
 ## 软件与运行环境
 
-本实验全组继续统一使用 **QEMU 4.1.1**（内置 OpenSBI v0.4），保持 `-device loader,file=bin/ucore.img,addr=0x80200000` 加载行为与前期实验完全一致。物理内存管理器按评测输出要求填回 Lab 2 的 First-Fit 实现（`default_pmm_manager`）；同时在 `code/Makefile` 中保留 gcc 14 及以上版本的 `-Wno-error=int-conversion -Wno-error=incompatible-pointer-types` 兼容项，对评测注入目录单独关闭 `-Wno-incompatible-pointer-types`，并对用户程序目录追加 `-Wno-array-bounds`（兼容 `user/testbss.c` 越界访存测试）与 `-fnon-call-exceptions`（防止 gcc 15 将 `user/divzero.c` 的除零未定义行为优化改写而失去 RISC-V 硬件 `div` 结果 `-1`）。
+本实验全组继续统一使用 **QEMU 4.1.1**（内置 OpenSBI v0.4），保持 `-device loader,file=bin/ucore.img,addr=0x80200000` 加载行为与前期实验完全一致。物理内存管理器按评测输出要求填回 Lab 2 的 First-Fit 实现（`default_pmm_manager`）；Challenge 1 的写时复制（COW）通过 `code/Makefile:82-85` 的编译开关 `COW ?= 1` 默认开启（定义 `-DUCORE_COW`，可通过 `make COW=0` 关闭回退至模块三的整页深拷贝）；同时在 `code/Makefile` 中保留 gcc 14 及以上版本的 `-Wno-error=int-conversion -Wno-error=incompatible-pointer-types` 兼容项，对评测注入目录单独关闭 `-Wno-incompatible-pointer-types`，并对用户程序目录追加 `-Wno-array-bounds`（兼容 `user/testbss.c` 越界访存测试）与 `-fnon-call-exceptions`（防止 gcc 15 将 `user/divzero.c` 的除零未定义行为优化改写而失去 RISC-V 硬件 `div` 结果 `-1`）。
 
 | 成员 | 宿主系统 | QEMU 版本 | 交叉编译工具链 | 调试器版本 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -49,7 +49,7 @@
 
 ### 1. 测试设计与评测原理
 
-Lab 5 的自动化评测由 `code/Makefile:370-377`、`code/tools/inject.py`、`code/tools/test_lab5.c` 与 `code/tools/grade.sh` 联合构成，采用“内核白盒断言注入 + 13 组用户态黑盒程序端到端验证”的双重检查机制：
+Lab 5 的自动化评测由 `code/Makefile:376-383`、`code/tools/inject.py`、`code/tools/test_lab5.c` 与 `code/tools/grade.sh` 联合构成，采用“内核白盒断言注入 + 13 组用户态黑盒程序端到端验证”的双重检查机制：
 
 1. **隔离拷贝与内核钩子注入（`code/tools/inject.py:149-168`）**：执行 `make grade` 时，构建脚本先将工作区源码复制到临时目录 `/tmp/lab5_grade`，由 `inject.py` 将 `test_lab5.c` 和 `test_lab5.h` 放入 `kern/test/`，并在不破坏原有逻辑的前提下向 `kern/process/proc.c` 注入三项内核级单元测试：
    - 在 `proc_init()` 末尾注入 `test_lab5_process_create()`：校验 `idleproc`（PID 0）与 `initproc`（PID 1）的状态、父子指针与初始上下文，输出 `[Test Process Create] PASS`；
@@ -73,7 +73,7 @@ make qemu
 
 <p align="center">图 T8-1　统一 QEMU 4.1.1 环境下执行 make qemu 的完整运行输出</p>
 
-从图 T8-1 可见，在 QEMU 4.1.1（内置 OpenSBI v0.4）与 `riscv64-unknown-elf-gcc 15.1.0` 下，内核依次通过 `default_pmm_manager` 物理页自检、页表自检、SLOB 分配器初始化、VMA/VMM 自检与时钟中断初始化；随后由 `user_main`（PID 2）通过 `kernel_execve` 装载默认用户程序 `exit`，派生子进程 PID 3 并完成父子 `waitpid` 同步与退出（`waitpid 3 ok.`、`exit pass.`），再由 `initproc` 回收全部用户进程并输出 `all user-mode processes have quit.` 与 `init check memory pass.`。末尾 `kern/process/proc.c:808` 处的 `initproc exit.` 属于框架预期行为——`init_main` 正常返回后经 `kernel_thread_entry` 调用 `do_exit`，触发对常驻回收进程 `initproc` 不允许退出的保护性 `panic`。
+从图 T8-1 可见，在 QEMU 4.1.1（内置 OpenSBI v0.4）、`riscv64-unknown-elf-gcc 15.1.0` 与默认开启 COW（`COW=1`）的配置下，内核依次通过 `default_pmm_manager` 物理页自检、页表自检、SLOB 分配器初始化、VMA/VMM 自检与时钟中断初始化；随后由 `user_main`（PID 2）通过 `kernel_execve` 装载默认用户程序 `exit`，派生子进程 PID 3 并完成父子 `waitpid` 同步与退出（`waitpid 3 ok.`、`exit pass.`），再由 `initproc` 回收全部用户进程并输出 `all user-mode processes have quit.` 与 `init check memory pass.`。末尾 `kern/process/proc.c:870` 处的 `initproc exit.` 属于框架预期行为——`init_main` 正常返回后经 `kernel_thread_entry` 调用 `do_exit`，触发对常驻回收进程 `initproc` 不允许退出的保护性 `panic`。
 
 #### （2）自动化评测输出（`make grade`）
 
@@ -86,7 +86,7 @@ make grade
 
 <p align="center">图 T8-2　统一 QEMU 4.1.1 环境下执行 make grade 的 130/130 满分评测输出</p>
 
-从图 T8-2 可见，`tools/inject.py` 在隔离目录 `/tmp/lab5_grade` 中完成三项内核单元测试注入后，全部 13 组用户态测例（异常保护类 `badsegment`、`divzero`、`softint`、`faultread`、`faultreadkernel`、`badarg`；装载与内存页表类 `hello`、`testbss`、`pgdir`；进程复制、抢占与回收闭环类 `yield`、`exit`、`spin`、`forktest`）的 `check result`（7 分）与 `check output`（3 分）均全部返回 `OK`，总分 **`130/130`**，且编译全程零警告零错误。
+从图 T8-2 可见，在默认开启 COW（`COW=1`）的最终代码下，`tools/inject.py` 在隔离目录 `/tmp/lab5_grade` 中完成三项内核单元测试注入后，全部 13 组用户态测例（异常保护类 `badsegment`、`divzero`、`softint`、`faultread`、`faultreadkernel`、`badarg`；装载与内存页表类 `hello`、`testbss`、`pgdir`；进程复制、抢占与回收闭环类 `yield`、`exit`、`spin`、`forktest`）的 `check result`（7 分）与 `check output`（3 分）均全部返回 `OK`，总分 **`130/130`**，且编译全程零警告零错误。
 
 ---
 
@@ -117,4 +117,4 @@ Lab 5 框架自带的 `kern/syscall/syscall.c` 与 `make grade` 注入的 `test_
 
 ### 4. 前后端解耦先行剖析静态链路，随代码合入滚动校准
 
-针对分析与公共文档任务（T7 整体逻辑与原理对照、T8 Challenge 2 与公共章节），团队在 T0 完成后即先行完成静态构建/预加载机理剖析、评测计分模型拆解与全生命周期流程图绘制；待 T1-T3 与 T4 依次合入后，分两轮对照最终提交逐行校准 `Makefile`/`proc.c` 行号以及 `kernel_execve_ret`、栈顶 4 页预映射、`do_exit`/`do_kill` 临界区顺序与 `sys_pgdir` 只读遍历等实现细节，并在统一 QEMU 4.1.1 下完成 `make qemu` 与 `make grade`（130/130）实测验证与截图收口，显著压缩了集成尾期风险。
+针对分析与公共文档任务（T7 整体逻辑与原理对照、T8 Challenge 2 与公共章节），团队在 T0 完成后即先行完成静态构建/预加载机理剖析、评测计分模型拆解与全生命周期流程图绘制；随后在 T1-T3、T4 与 T5（COW）依次合入后，分三轮对照最新提交逐行校准 `Makefile`/`proc.c`/`elf.h` 行号以及 `kernel_execve_ret`、栈顶 4 页预映射、`do_exit`/`do_kill` 临界区顺序、`sys_pgdir` 只读遍历与默认 COW 写缺页路径等实现细节，并在统一 QEMU 4.1.1 下完成 `make qemu` 与 `make grade`（130/130）实测验证与截图收口，显著压缩了集成尾期风险。

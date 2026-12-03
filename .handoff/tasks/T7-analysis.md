@@ -16,6 +16,7 @@
   2. 修正 `load_icode` 内存映射表述：一次性映射全部 `ELF_PT_LOAD` 段页，用户栈登记 1 MiB VMA 并预先映射栈顶 4 页（无按需调页）；
   3. 补充 `syscalls[]` 稀疏表边界与非空校验（非法号返回 `-E_INVAL`）、用户态访存/非法指令经 `kill_user_on_fault` 退出等细节，并重绘 `report/images/T7-lifecycle-flow.png`（2920x1700，同步修正“RISC-V 整数除零不触发异常”细节）。
 - 12-03：拉取最新 `lab5`（`c497f41`，含 lyp 合入的 T1 `sys_pgdir` 增强与 T4 `do_exit`/`do_yield`/`do_kill`），逐行对照 `code/kern/process/proc.c:800-920` 与 `code/kern/syscall/syscall.c:84-117` 完成终审校准：修正 `do_exit` 关中断临界区内“先置 `PROC_ZOMBIE`/`exit_code`/`PF_EXITING`、唤醒父进程、再摘头过继子进程（清剩余新头 `yptr`）并按需唤醒 `initproc`”的精确执行顺序，补充 `do_yield` 复用 `trap()` 返回调度点、`do_kill` 拒绝 `idleproc`/`initproc` 及唤醒 `WT_INTERRUPTED` 睡眠进程，以及 `sys_pgdir` 只读 Sv39 多级页表遍历 `print_pgdir_level` 细节。
+- 12-03（晚）：拉取最新 `lab5`（`77516d4`，含 openfar 合入的 T5 Challenge 1 Copy on Write 与学习注释），响应张远飞书同步完成 T7 联动更新：在 `T7-logic.md` 的模块一与模块三补齐默认 `COW ?= 1`（`make COW=0` 关闭回退深拷贝）、`PTE_COW`（Sv39 RSW bit 8）+ `page_ref` 共享与独占复用、U/S 态 `CAUSE_STORE_PAGE_FAULT` 交 `do_pgfault() -> cow_copy_page()` 直接返回重执行路径；在 `T7-knowledge.md` 同步系统调用总数（基础 9 个 + `SYS_cowctl = 32` 共 10 个）与 COW/Dirty COW 实现细节；同步重绘 `report/images/T7-lifecycle-flow.png` 补入 COW 共享/写缺页路径并修正框④执行顺序。
 - 下一步：T7 全部交付物已完成并核验，待 openfar（T9）合并进 `report/report.md`。
 
 ## 关键决策与结论
@@ -26,10 +27,12 @@
 ## 验证结果
 - 12-02 视觉走读核验新版 `report/images/T7-lifecycle-flow.png`（2920x1700）：黑白直角矩形、宋体 + Times New Roman + Consolas 字体、箭头与标签间距留白充足，无重叠裁切，内容与 `T2-first-user.md`/`T3-fork-copy.md` 及 `51264f8` 源码完全一致。
 - 12-03 终审核验：`T7-logic.md`、`T7-knowledge.md` 与 `c497f41` 最终源码（T0-T4 全部模块）逐项一致；`T7-lifecycle-flow.png` 经视觉复核准确无误；Zero Emoji、零波浪号范围、无本地绝对路径泄漏自检通过。
+- 12-03（晚）T5 COW 同步复核：`T7-logic.md`、`T7-knowledge.md` 与 `77516d4` 源码及 `report/sections/T5-cow.md` 完全对齐；重绘后的 `report/images/T7-lifecycle-flow.png`（2920x1700）经视觉走读确认无重叠裁切、标签留白清晰；Markdown 规范自检通过。
 
 ## 迭代素材
 - 12-01 流程图首版渲染排查：首版 13.4x8.3 画布下，列 1 与列 2 间距 0.50 英寸导致 `sys_exec`、`sys_fork`、`exit/wait` 标签紧贴矩形边框，且左侧 `S 态（Supervisor 内核态）` 尾括号触碰首入 U 态竖向箭头 → 将画布扩至 14.4x8.3、列间距扩至 0.84-0.86 英寸并将首入 U 态箭头右移后重新渲染解决。
 - 12-02 对照 T1-T3 真实实现校准：排查发现初稿将用户栈误写为全量映射 256 页、漏写了 `ebreak(a7=10)` 与 `trapentry.S` 新增的 `kernel_execve_ret` 栈顶搬运，且流程图底部误将 RISC-V 除零归入触发异常的类别 → 全部对照 `proc.c`、`trap.c`、`trapentry.S` 与 `T2-first-user.md` 修正并重绘流程图。
 - 12-03 对照 T1/T4 最终合入代码终审：核查发现初稿将 `do_exit` 描述为“先过继子进程再置 `PROC_ZOMBIE`”，而最终实现（`proc.c:830-865`）在统一关中断临界区内先置 `PROC_ZOMBIE`/`exit_code`/`PF_EXITING`、唤醒父进程、再过继子进程并清空新头 `yptr`；同时补齐 `sys_pgdir` 只读 Sv39 遍历细节，已在 `T7-logic.md` 与 `T7-knowledge.md` 同步修正。
+- 12-03（晚）对照 T5 COW 合入复核与流程图重绘：同步 T5 后发现旧版 `T7-knowledge.md` 仍写“仅 9 个系统调用”且流程图框④仍为旧顺序、框②/框③未体现 COW，初版重绘时 `getpid / putc / 时钟抢占返回` 标签压住框③下边线 → 同步修正系统调用数（9 + `SYS_cowctl = 32`）与 COW 路径，并将框③底边上收至 `y=6.10`、箭头与标签下移留白后重新渲染验证通过。
 
 ## 留言

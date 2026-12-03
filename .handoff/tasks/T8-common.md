@@ -16,6 +16,10 @@
   1. `report/sections/T8-load.md`：对照合入 T4 后的 `code/kern/process/proc.c` 重新校准后移源码行号（`KERNEL_EXECVE`/`KERNEL_EXECVE2`：`923-941`、`kernel_execve`：`955-976`、`user_main`：`982-991`）；
   2. 在统一环境（QEMU 4.1.1 / OpenSBI v0.4，GCC 15.1.0）下实测 `make` 零警告、`make qemu` 正常通过 `exit` 与 `init check memory pass.`、`make grade` 13 项全过 **130/130**；
   3. 生成并视觉核验 `report/images/T8-qemu-run.png`（911x1668）与 `report/images/T8-make-grade.png`（921x1182），替换 `report/sections/T8-common.md` 全部 `【待补】` 占位并补充 T1 `sys_pgdir` 只读遍历与 T4 链表不变量自查等 AI 协作经验。
+- 12-03（晚）：拉取最新 `lab5`（`77516d4`，含 T0 注释补充与 T5 Challenge 1 COW 合入）完成第三轮同步校准：
+  1. `report/sections/T8-load.md`：全量校准偏移后的源码行号（`Makefile:95,193-202,256-258,275-276,316-322,353-354`，`proc.c:450-593,552-555,991-1003,1017-1045,1051-1059`，`elf.h:9-47`）并更新用户测试程序列举；
+  2. `report/sections/T8-common.md`：在实验环境中补充 `COW ?= 1` 默认开关说明，校准 `Makefile:376-383` 与 `proc.c:870` 行号；
+  3. 在统一 QEMU 4.1.1 环境（`COW=1`）下重新实测 `make` 零警告、`make qemu`（镜像 743KB，`proc.c:870` 处预期 `initproc exit.`）与 `make grade` **130/130**，刷新并视觉核验 `report/images/T8-qemu-run.png`（939x1544）。
 - 下一步：T8 全部交付物已完成并核验，待 openfar（T9）合并进 `report/report.md`。
 
 ## 关键决策与结论
@@ -24,10 +28,10 @@
 - **环境表说明**：本人登记为 `Antigravity（终端 Agent）` + `Gemini 4 Carbon / Gemini 4 Neon`；张远、李云鹏沿用 Lab 4 工具与模型登记，若后续有变可在集成前同步更新。
 
 ## 验证结果
-- 12-03 最终验证：
-  - 源码行号对照 `c497f41` 全部核实无误（`proc.c:431-554,513-525,923-941,955-976,982-991`，`Makefile:89,187-196,250-252,269-270,310-316,347-348,370-377`）；
-  - 统一环境实测：`make` 零警告、`make qemu` 输出 `waitpid 3 ok.` / `exit pass.` / `all user-mode processes have quit.` / `init check memory pass.`、`make grade` 13/13 项 `OK`、总分 **130/130**；
-  - 截图视觉核验：`report/images/T8-qemu-run.png`、`report/images/T8-make-grade.png` 清晰无裁切、无本地绝对路径泄漏；Markdown 格式、零波浪号范围与无 `【待补】` 残留自检通过。
+- 12-03（晚）T5 COW 同步后最终验证（基线 `77516d4`）：
+  - 源码行号对照 `77516d4` 全部核实无误（`proc.c:450-593,552-555,870,991-1003,1017-1045,1051-1059`，`Makefile:82-85,95,193-202,256-258,275-276,316-322,353-354,376-383`，`elf.h:9-47`）；
+  - 统一环境（QEMU 4.1.1 / OpenSBI v0.4，`COW=1`）实测：`make` 零警告、`make qemu` 正常通过 `exit` 与 `init check memory pass.`（末尾 `proc.c:870`）、`make grade` 13/13 项 `OK`、总分 **130/130**；
+  - 截图视觉核验：刷新后的 `report/images/T8-qemu-run.png`（939x1544）与 `report/images/T8-make-grade.png`（921x1182）清晰无裁切、无本地绝对路径泄漏；Markdown 格式、零波浪号范围与无 `【待补】` 残留自检通过。
 
 ## 迭代素材
 - `grade.sh` 总分核算排查：初看 `grade.sh:354,401,427` 存在 `pts=10` 与 `pts=15` 分段赋值，进一步追踪 `run_test -> check_result -> default_check` 调用链发现 `default_check` 每次均覆盖为 `pts=7` + `pts=3`（仅当 `.qemu.out` 为空触发前置 `fail` 时才会用到外层 `pts`），确认 13 个用户测例正常通过时总分为 `13 * 10 = 130` 分，避免在报告中误算总分。
