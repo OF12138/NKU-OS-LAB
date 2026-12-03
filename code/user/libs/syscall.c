@@ -46,4 +46,5 @@ int sys_kill(int64_t pid) {return syscall(SYS_kill, pid);}                  // �
 int sys_getpid(void) {return syscall(SYS_getpid);}                          // 获取当前进程 PID
 int sys_putc(int64_t c) {return syscall(SYS_putc, c);}                      // 输出字符
 int sys_pgdir(void) {return syscall(SYS_pgdir);}                            // 查看页表
+int sys_cowctl(int64_t cmd, uintptr_t addr, uintptr_t arg, uint32_t flags) {return syscall(SYS_cowctl, cmd, addr, arg, flags);} // 【T5】COW 观察 / Dirty COW 模拟
 

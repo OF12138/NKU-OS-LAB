@@ -28,6 +28,9 @@ int getpid(void) {return sys_getpid();}
 //print_pgdir - print the PDT&PT
 void print_pgdir(void) {  sys_pgdir();}
 
+// 【T5 Challenge 1】COW 观察与 Dirty COW 模拟，cmd 和 flags 见 libs/cowctl.h
+int cowctl(int cmd, const void *addr, uintptr_t arg, uint32_t flags) { return sys_cowctl(cmd, (uintptr_t)addr, arg, flags); }
+
 // ![image](../../../.vscode/image-comment/Screenshot-2026-12-02-140634.png)
 
 /*

@@ -513,7 +513,7 @@ copy_range - 把页表 from 中 [start, end) 范围内已映射的用户页复�
   - PTE 有效：在 to 中取得（必要时新建）对应的 PTE，分配一个新物理页，把父进程页的内容整页复制过去，
     再用 page_insert 以相同的用户权限（PTE_USER 中的 R/W/X/U/V 位）建立映射，page_insert 负责把新页引用计数加 1；
   - PTE 无效：子进程也不映射，跳过。
-share 参数为 COW 预留（为 1 时应共享物理页并去掉写权限），本功能模块按复制实现，不使用它。
+share 参数：功能模块三只实现 share = 0（复制）；Challenge 1（T5）补上 share = 1 的 COW 共享分支，见循环内【T5 COW】。
 内核通过 page2kva 访问两个物理页（内核的直接映射区覆盖全部物理内存），不需要切换页表。
 返回 0 成功；建页表或分配页失败返回 -E_NO_MEM（已建立的映射由调用者在出错处理中释放）。
 */
@@ -546,6 +546,26 @@ int copy_range(pde_t *to, pde_t *from, uintptr_t start, uintptr_t end, bool shar
             // 由页表项得到父进程这页对应的物理页（Page 描述符）
             struct Page *page = pte2page(*ptep);
             assert(page != NULL);
+            // 【T5 COW】share = 1（make COW=1，默认）：不复制，子进程映射同一个物理页。
+            // 可写页（或者本来就是 COW 页，例如父进程自己也是 fork 出来的、还没写过）：父子两边都改成只读 + PTE_COW，
+            // 谁先写谁在缺页时复制（见 kern/mm/cow.c）；只读页（代码、只读数据）直接只读共享，不需要 COW 标记。
+            // 父进程的页表项被改了，要刷新它在 TLB 中的旧翻译（fork 在父进程上下文执行，用的正是 from 这张页表）。
+            if (share)
+            {
+                if (*ptep & (PTE_W | PTE_COW))
+                {
+                    perm = (perm & ~PTE_W) | PTE_COW;
+                    *ptep = pte_create(page2ppn(page), perm);
+                    tlb_invalidate(from, start);
+                }
+                int ret = page_insert(to, page, start, perm); // 物理页引用计数 +1
+                if (ret != 0)
+                {
+                    return ret;
+                }
+                start += PGSIZE;
+                continue;
+            }
             // 为子进程新要一页物理页：这就是“复制而不是共享”，所以父子之间改数据互不影响
             struct Page *npage = alloc_page();
             if (npage == NULL)

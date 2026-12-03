@@ -31,6 +31,7 @@ void yield(void);
 int kill(int pid);
 int getpid(void);
 void print_pgdir(void);
+int cowctl(int cmd, const void *addr, uintptr_t arg, uint32_t flags); // 【T5】见 libs/cowctl.h
 
 #endif /* !__USER_LIBS_ULIB_H__ */
 

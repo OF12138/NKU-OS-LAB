@@ -27,6 +27,7 @@
 #define SYS_shmem           22
 #define SYS_putc            30
 #define SYS_pgdir           31
+#define SYS_cowctl          32  // 【T5 Challenge 1】COW 观察与 Dirty COW 模拟，见 libs/cowctl.h
 
 /* SYS_fork flags */
 #define CLONE_VM            0x00000100  // set if VM shared between processes

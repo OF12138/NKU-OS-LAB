@@ -77,6 +77,12 @@ CFLAGS	+= -g
 # gcc 14 起把这两类警告默认当成错误（旧版 gcc 只是警告）。框架的 kmalloc.c 已在调用处加了强制转换；
 # 评测注入的 tools/test_lab5.c 在下方 KTESTDIR 处单独关掉警告。这里保留降级，让组员用不同版本 gcc 时行为一致
 CFLAGS	+= -Wno-error=int-conversion -Wno-error=incompatible-pointer-types
+# 【T5 Challenge 1】Copy on Write 开关：默认开启，fork 时父子共享物理页、写时复制（kern/mm/cow.c）；
+# make COW=0 关闭，fork 回到功能模块三的整页复制。切换开关后要先 make clean（已编译的 .o 不会自动重编）
+COW		?= 1
+ifeq ($(COW),1)
+CFLAGS	+= -DUCORE_COW
+endif
 # CTYPE：参与编译的源文件后缀（C 与汇编 .S）
 CTYPE	:= c S
 # 链接器及选项：

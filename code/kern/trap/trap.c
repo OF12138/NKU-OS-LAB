@@ -15,6 +15,7 @@
 #include <sched.h>
 #include <sync.h>
 #include <sbi.h>
+#include <cow.h>
 
 /*
  分发不同类型的中断给不同的handler, 完成上下文切换之后对中断的具体处理，
@@ -234,6 +235,17 @@ void exception_handler(struct trapframe *tf)
             cprintf("Breakpoint at 0x%016lx\n", (unsigned long)tf->epc);
             break;
 
+        // 【T5 COW】写缺页先交给 do_pgfault：如果写的是 COW 共享页，就复制（或复用）出私有可写页，
+        // 直接 return 让出错的那条指令重新执行（不能走到函数末尾跳过指令）。
+        // 内核态也可能写到 COW 页（do_wait 写退出码、copy_to_user），所以不区分特权级，只要求当前进程有用户地址空间；
+        // do_pgfault 会检查地址落在可写 vma 内、页表项带 PTE_COW，其余情况返回非 0，继续按下面的访存错误处理。
+        case CAUSE_STORE_PAGE_FAULT:
+            if (current != NULL && current->mm != NULL && do_pgfault(current->mm, tf->cause, tf->tval) == 0)
+            {
+                return;
+            }
+            /* fall through */
+
         // 【lab5】取指、读、写的地址不对齐 / 访问错误 / 缺页。本实验加载用户程序时就把所有页映射好了，
         // 不做按需调页，所以这里出现的都是程序本身的错误访问（例如 faultread 读 0 地址、testbss 越过 bss 末尾写）。
         case CAUSE_MISALIGNED_FETCH:
@@ -244,7 +256,6 @@ void exception_handler(struct trapframe *tf)
         case CAUSE_STORE_ACCESS:
         case CAUSE_FETCH_PAGE_FAULT:
         case CAUSE_LOAD_PAGE_FAULT:
-        case CAUSE_STORE_PAGE_FAULT:
             if (!in_kernel)  kill_user_on_fault(tf, "Memory access fault");
             print_trapframe(tf);
             panic("unhandled memory access fault in kernel.\n");

@@ -6,6 +6,7 @@
 #include <pmm.h>
 #include <assert.h>
 #include <error.h>
+#include <cow.h>
 
 /*
 系统调用的内核侧：用户程序（user/libs/syscall.c）把系统调用号放进 a0、参数放进 a1~a5 后执行 ecall，
@@ -116,6 +117,12 @@ sys_pgdir(uint64_t arg[]) {
     return 0;
 }
 
+// 【T5 Challenge 1】sys_cowctl(cmd, addr, arg, flags)：观察 COW 页表状态、模拟 Dirty COW，见 libs/cowctl.h 与 kern/mm/cow.c
+static int sys_cowctl(uint64_t arg[])
+{
+    return do_cowctl((int)arg[0], (uintptr_t)arg[1], (uintptr_t)arg[2], (uint32_t)arg[3]);
+}
+
 static int (*syscalls[])(uint64_t arg[]) = {
     [SYS_exit]              sys_exit,
     [SYS_fork]              sys_fork,
@@ -126,6 +133,7 @@ static int (*syscalls[])(uint64_t arg[]) = {
     [SYS_getpid]            sys_getpid,
     [SYS_putc]              sys_putc,
     [SYS_pgdir]             sys_pgdir,
+    [SYS_cowctl]            sys_cowctl,
 };
 
 #define NUM_SYSCALLS        ((sizeof(syscalls)) / (sizeof(syscalls[0])))

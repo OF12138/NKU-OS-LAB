@@ -7,6 +7,7 @@
 #include <pmm.h>
 #include <riscv.h>
 #include <kmalloc.h>
+#include <cow.h>
 
 /*
   vmm design include two parts: mm_struct (mm) & vma_struct (vma)
@@ -276,7 +277,8 @@ int dup_mmap(struct mm_struct *to, struct mm_struct *from)
 
         // 第二步：复制这段地址里已经映射的物理页（“机制层”：真正的页表项和数据页）
         // share = 0：为子进程分配新物理页并复制内容（父子互不影响）；Challenge 的 COW 会改成 share = 1，先共享、写时再复制
-        bool share = 0;
+        // 【T5 COW】按编译开关选择：COW_ENABLED（make COW=1，默认）时共享物理页、写时复制
+        bool share = COW_ENABLED;
         if (copy_range(to->pgdir, from->pgdir, vma->vm_start, vma->vm_end, share) != 0)
         {
             return -E_NO_MEM;
