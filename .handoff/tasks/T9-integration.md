@@ -20,3 +20,4 @@
 ## 迭代素材
 
 ## 留言
+- [lyp 2026-12-04] T6 已在本地完成：`report/sections/T6-gdb-ecall.md`、`T6-gdb-ecall.prompt.md` 及两张 `T6-*.png`，请审核后用现有 `--fill` 流程集成。正文区分截图实测与源码分析，未修改内核、report.md、prompt.md。

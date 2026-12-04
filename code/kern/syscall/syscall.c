@@ -87,23 +87,31 @@ static int sys_putc(uint64_t arg[])
 // 只访问内核维护的有效页表，不分配页、不改变映射；高地址按 bit 38 符号扩展。
 static void
 print_pgdir_level(pde_t *table, int level, uintptr_t base) {
+    // 遍历当前页表的每一项
     for (size_t i = 0; i < NPDEENTRY; i++) {
         pte_t entry = table[i];
+        // 无效项 → 跳过
         if (!(entry & PTE_V)) {
             continue;
         }
+        // 逐级拼出虚拟地址
         uintptr_t va = base | ((uintptr_t)i << (PGSHIFT + 9 * level));
+        // 叶子项 → 打印虚拟地址、物理地址、映射大小、权限
         if (entry & (PTE_R | PTE_W | PTE_X)) {
             uintptr_t canonical = va;
+            // 把拼出的 39 位地址扩展为正确的 64 位地址
             if (va & ((uintptr_t)1 << 38)) {
                 canonical |= ~(((uintptr_t)1 << 39) - 1);
             }
+            // 打印映射信息
             cprintf("  L%d va=%016lx pa=%016lx size=%08lx %c%c%c%c\n",
                     level, (unsigned long)canonical, (unsigned long)PTE_ADDR(entry),
                     (unsigned long)((uintptr_t)1 << (PGSHIFT + 9 * level)),
                     entry & PTE_U ? 'u' : 's', entry & PTE_R ? 'r' : '-',
                     entry & PTE_W ? 'w' : '-', entry & PTE_X ? 'x' : '-');
-        } else if (level > 0) {
+        } 
+        // 指向下一级页表 → 递归调用自己，继续遍历
+        else if (level > 0) {
             print_pgdir_level((pde_t *)KADDR(PTE_ADDR(entry)), level - 1, va);
         }
     }

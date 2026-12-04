@@ -12,7 +12,7 @@
 | T3 | 功能模块三：复制用户进程（do_fork、copy_mm、dup_mmap、copy_range） | openfar | 12-04 | 完成 | code/kern/process/proc.c, code/kern/mm/vmm.c, code/kern/mm/pmm.c, report/sections/T3-* |
 | T4 | 功能模块四：do_exit、do_yield、do_kill | lyp | 12-04 | 完成 | code/kern/process/proc.c, report/sections/T4-* |
 | T5 | Challenge 1：Copy on Write 与 Dirty COW | openfar | 12-05 | 完成 | code/kern/mm/*, code/kern/trap/trap.c, code/user/*, report/sections/T5-* |
-| T6 | 分支任务：双 gdb 观察 ecall 与 sret | lyp | 12-05 | 待开始 | report/sections/T6-*, report/images/T6-* |
+| T6 | 分支任务：双 gdb 观察 ecall 与 sret | lyp | 12-05 | 完成 | report/sections/T6-*, report/images/T6-* |
 | T7 | 整体逻辑分析；知识点与 OS 原理对应 | nagilix | 12-05 | 完成 | report/sections/T7-* |
 | T8 | 公共章节；Challenge 2：用户程序何时加载 | nagilix | 12-05 | 完成 | report/sections/T8-*, report/images/T8-* |
 | T9 | 集成：report.md、prompt.md、最终 make grade | openfar | 12-06 | 进行中 | report/report.md, report/prompt.md |
