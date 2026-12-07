@@ -70,12 +70,43 @@ struct proc_struct
     char name[PROC_NAME_LEN + 1];           // Process name
     list_entry_t list_link;                 // Process link list
     list_entry_t hash_link;                 // Process hash list
-    int exit_code;                          // exit code (be sent to parent proc)
-    uint32_t wait_state;                    // waiting state
+    
+    int exit_code;                          // exit code (be sent to parent proc)。退出码：进程“怎么结束的”。do_exit 写入，父进程 do_wait 读走（正常 exit(n) 为 n，被杀为 -E_KILLED）
+    uint32_t wait_state;                    // waiting state。等待码：进程“在等什么”。0 = 没在等；do_wait 睡眠时设为 WT_CHILD；wakeup_proc 唤醒时清零
     struct proc_struct *cptr, *yptr, *optr; // relations between processes
     // ![image](../../../.vscode/image-comment/Screenshot-2026-12-03-162824.png)
 };
 
+/*
+常见标志位说明（proc_struct 里有三个“位”性质的字段，别混淆）：
+
+1) flags —— 进程标志（PF_ = Process Flag），是“位掩码”，每一位一个独立开关，用 | 置位、& 检测：
+   PF_EXITING (0x1)：进程“正在退出”。
+     - 谁置位：do_kill（别人要杀它，只贴标志不动手）；do_exit（自己已变僵尸）。
+     - 谁检查：trap() 回用户态前，看到它就 do_exit(-E_KILLED)；do_wait 睡醒后也检查；
+       do_kill 看到已置位就返回 -E_KILLED，不重复处理。
+   （uCore 原版只定义了这一位，其余 31 位暂时没用。）
+
+2) wait_state —— 等待码（WT_ = Wait Type），记录进程睡眠时“在等什么”，平时为 0：
+   WT_CHILD       (0x80000001)：在 do_wait 里等子进程退出。低位 0x1 表示“等子进程”这一种原因，
+                                 高位 WT_INTERRUPTED 表示“这个等待可以被打断”。
+   WT_INTERRUPTED (0x80000000)：本身不是一种原因，而是“可被打断”修饰位。
+     - 子进程 do_exit 时，用 wait_state == WT_CHILD 判断父进程是不是在等它，是就 wakeup_proc。
+     - do_kill 时，用 wait_state & WT_INTERRUPTED 判断目标是不是可被打断的睡眠，是就叫醒它，
+       让它醒来后看到 PF_EXITING 而退出；若没有这一位（不可打断的睡眠），kill 不会唤醒它。
+     - wakeup_proc 唤醒进程时把 wait_state 清零。
+   本实验只有 WT_CHILD 一种等待原因；后续实验加入信号量、等待队列后会有更多 WT_ 值。
+
+3) state —— 进程状态（enum proc_state，见上面），是“枚举”而不是位掩码：同一时刻只能是其中一种。
+   与上面的关系：state 回答“能不能被调度”，wait_state 回答“睡着的话在等什么”，
+   flags 回答“有没有被要求/已经开始退出”。例如 do_wait 睡眠时 state = PROC_SLEEPING 且 wait_state = WT_CHILD。
+
+其他地方定义、但常和进程一起出现的标志（只列出位置，含义见各自文件）：
+   - CLONE_VM / CLONE_THREAD（libs/unistd.h）：do_fork 的 clone_flags 参数。CLONE_VM = 子进程与父进程共享同一个 mm。
+   - SSTATUS_SPP / SSTATUS_SPIE / SSTATUS_SUM（libs/riscv.h）：保存在 tf->status 里，决定 trap 前的特权级、
+     sret 后是否开中断、S 态能否访问用户页。
+   - E_KILLED 等 E_ 前缀（libs/error.h）：错误码，不是标志位；-E_KILLED 作为退出码表示“被杀死”。
+*/
 #define PF_EXITING 0x00000001 // getting shutdown
 
 #define WT_CHILD (0x00000001 | WT_INTERRUPTED)

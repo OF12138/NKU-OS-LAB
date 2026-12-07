@@ -23,7 +23,6 @@
  中断处理初始化的函数也在这里，主要是把中断向量表(stvec)设置成所有中断都要跳到trapentry.S进行处理。
 */
 
-
 #define TICK_NUM 100
 
 static void print_ticks()
@@ -57,10 +56,8 @@ void idt_init(void)
 }
 
 /* trap_in_kernel - test if trap happened in kernel */
-bool trap_in_kernel(struct trapframe *tf)
-{
-    return (tf->status & SSTATUS_SPP) != 0;
-}
+bool trap_in_kernel(struct trapframe *tf) { return (tf->status & SSTATUS_SPP) != 0;}
+// ![image](../../../.vscode/image-comment/Screenshot-2026-12-03-205849.png)
 
 void print_trapframe(struct trapframe *tf)
 {
@@ -183,6 +180,15 @@ void interrupt_handler(struct trapframe *tf)
     }
 }
 
+void kernel_execve_ret(struct trapframe *tf, uintptr_t kstacktop) __attribute__((noreturn)); // trap/trapentry.S
+
+// 用户进程因异常被杀死前打印一行原因，便于看出是哪个进程、在哪里出的错
+static void kill_user_on_fault(struct trapframe *tf, const char *what)
+{
+    cprintf("%s: pid %d (%s), epc 0x%016lx, tval 0x%016lx, killed.\n", what, current->pid, get_proc_name(current), (unsigned long)tf->epc, (unsigned long)tf->tval);
+    do_exit(-E_KILLED);
+}
+
 //lab5 function1 2411264 update exception_handler
 // 在 lab3 的 exception_handler（非法指令、断点：打印后跳过该指令）基础上，lab5 增加了三类情况：
 //   1) CAUSE_USER_ECALL：用户程序用 ecall 发起系统调用 -> epc 前移 4 字节后交给 syscall() 分发；
@@ -190,18 +196,9 @@ void interrupt_handler(struct trapframe *tf)
 //      同样走 syscall()（a0 = SYS_exec），然后用 kernel_execve_ret 把改好的 trapframe 搬到内核栈顶、sret 到用户程序；
 //   3) 用户态的访存错误、非法指令等：用户程序出错不能拖垮内核，打印原因后 do_exit(-E_KILLED) 结束这个进程；
 //      同样的异常若发生在内核态，说明内核自身有 bug，直接 panic。
-void kernel_execve_ret(struct trapframe *tf, uintptr_t kstacktop) __attribute__((noreturn)); // trap/trapentry.S
-
-// 用户进程因异常被杀死前打印一行原因，便于看出是哪个进程、在哪里出的错
-static void kill_user_on_fault(struct trapframe *tf, const char *what)
-{
-    cprintf("%s: pid %d (%s), epc 0x%016lx, tval 0x%016lx, killed.\n", what, current->pid,
-            get_proc_name(current), (unsigned long)tf->epc, (unsigned long)tf->tval);
-    do_exit(-E_KILLED);
-}
-
 void exception_handler(struct trapframe *tf) 
 {
+    // ![image](../../../.vscode/image-comment/Screenshot-2026-12-03-211735.png)
     bool in_kernel = trap_in_kernel(tf);
     switch (tf->cause) 
     {
@@ -215,9 +212,7 @@ void exception_handler(struct trapframe *tf)
 
         // 处理非法指令异常和断点异常
         case CAUSE_ILLEGAL_INSTRUCTION:
-            if (!in_kernel) {
-                kill_user_on_fault(tf, "Illegal instruction"); // 【lab5】用户程序执行了非法指令：结束该进程
-            }
+            if (!in_kernel) kill_user_on_fault(tf, "Illegal instruction"); // 【lab5】用户程序执行了非法指令：结束该进程
             cprintf("Illegal instruction at 0x%016lx\n", (unsigned long)tf->epc);
             break;
 
@@ -262,9 +257,8 @@ void exception_handler(struct trapframe *tf)
             break;
         default:
             print_trapframe(tf);
-            if (!in_kernel) {
-                kill_user_on_fault(tf, "Unhandled exception");
-            }
+            if (!in_kernel)   kill_user_on_fault(tf, "Unhandled exception");
+            
             return;
     }
 
@@ -279,16 +273,8 @@ void exception_handler(struct trapframe *tf)
 
 static inline void trap_dispatch(struct trapframe *tf)
 {
-    if ((intptr_t)tf->cause < 0)
-    {
-        // interrupts
-        interrupt_handler(tf);
-    }
-    else
-    {
-        // exceptions
-        exception_handler(tf);
-    }
+    if ((intptr_t)tf->cause < 0) interrupt_handler(tf);  // interrupts
+    else exception_handler(tf); // exceptions
 }
 
 /* *
@@ -304,17 +290,25 @@ void trap(struct trapframe *tf)
     if (current == NULL) trap_dispatch(tf);
     else
     {
+        // 让 current->tf 指向“本次 trap 的 trapframe”（它在内核栈上）。系统调用、exec、fork 都通过 current->tf 读写用户现场。
+        // 先把旧值存进 otf：内核里可能嵌套 trap（如处理系统调用时又来时钟中断），处理完要恢复成外层那个
         struct trapframe *otf = current->tf;
         current->tf = tf;
 
-        bool in_kernel = trap_in_kernel(tf);
+        bool in_kernel = trap_in_kernel(tf); // 这次 trap 是不是在内核态发生的（看 sstatus.SPP）
 
         trap_dispatch(tf);
 
         current->tf = otf;
+
+        // 只有“即将回到用户态”才做下面两件事。这里是进程在内核里所有“返回用户态”路径的汇合点：
+        // 系统调用返回、时钟中断返回、异常处理完返回都经过这里
         if (!in_kernel)
         {
-            if (current->flags & PF_EXITING) do_exit(-E_KILLED); 
+            // 如果有人对我 kill 过（do_kill 置了 PF_EXITING），在回用户态之前就地退出，
+            // 这就是“延迟退出”的落点：被杀的进程不会再多执行一条用户态指令
+            if (current->flags & PF_EXITING) do_exit(-E_KILLED);
+            // need_resched 为 1（时钟中断到期或 do_yield 请求）时，在这里让出 CPU，实现抢占和主动让出
             if (current->need_resched) schedule();
         }
     }

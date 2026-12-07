@@ -7,19 +7,18 @@
 //wakeup_proc - 把 proc 设为 PROC_RUNNABLE。lab5 框架版本：已经是 RUNNABLE 时只警告不断言，并清零 wait_state（do_wait 睡眠时会设置它）
 void wakeup_proc(struct proc_struct *proc)
 {
+    // 僵尸进程已经死了，不能再被唤醒成可运行（do_exit 之后 PF_EXITING 已置位，do_kill 不会走到这里）
     assert(proc->state != PROC_ZOMBIE);
     bool intr_flag;
-    local_intr_save(intr_flag);
+    local_intr_save(intr_flag); // 修改状态时关中断，避免和调度器同时改
     {
         if (proc->state != PROC_RUNNABLE)
         {
-            proc->state = PROC_RUNNABLE;
-            proc->wait_state = 0;
+            proc->state = PROC_RUNNABLE; // 让调度器可以选中它
+            proc->wait_state = 0;        // 清零等待原因（do_wait 睡眠时设的 WT_CHILD）：它不再处于“等待”中。
+                                         // 这也避免了对同一个等待者重复唤醒（do_exit 里靠 wait_state == WT_CHILD 判断）
         }
-        else
-        {
-            warn("wakeup runnable process.\n");
-        }
+        else  warn("wakeup runnable process.\n"); // 已经是可运行状态：不重复处理，只警告
     }
     local_intr_restore(intr_flag);
 }

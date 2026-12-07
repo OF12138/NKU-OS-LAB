@@ -552,17 +552,26 @@ int copy_range(pde_t *to, pde_t *from, uintptr_t start, uintptr_t end, bool shar
             // 父进程的页表项被改了，要刷新它在 TLB 中的旧翻译（fork 在父进程上下文执行，用的正是 from 这张页表）。
             if (share)
             {
+                // 条件含 PTE_COW：父进程这页可能已经是 COW 页（父进程自己是 fork 出来的、还没写过），
+                // 此时它没有 PTE_W 但仍要进这个分支：perm 取自 PTE_USER 掩码，其中不含 PTE_COW，
+                // 不重新加上的话，子进程会得到“只读但没有 COW 标记”的页，之后写它就被当成非法访问杀掉
                 if (*ptep & (PTE_W | PTE_COW))
                 {
+                    // 新权限 = 去掉 W、加上 COW（R/X/U/V 保持不变）；父子两边都用这个权限，所以谁都不能再直接写
                     perm = (perm & ~PTE_W) | PTE_COW;
+                    // 改写的是“父进程自己”的页表项（from），不是只改子进程的
                     *ptep = pte_create(page2ppn(page), perm);
-                    tlb_invalidate(from, start);
+                    tlb_invalidate(from, start); // 父进程的旧“可写”翻译可能还在 TLB 里，必须刷掉，否则父进程还能绕过 COW 直接写共享页
                 }
-                int ret = page_insert(to, page, start, perm); // 物理页引用计数 +1
+                // 只读页（perm 里本来就没有 W，也没有 COW）不进上面的分支，原样只读共享。
+                // 子进程映射同一个物理页：page_insert 把它的引用计数 +1（共享者数量，缺页时靠它决定复制还是复用）。
+                // 注意这里没有 alloc_page，也没有 memcpy：fork 不再复制数据页，只建了页表
+                int ret = page_insert(to, page, start, perm);
                 if (ret != 0)
                 {
                     return ret;
                 }
+                // 这一页处理完，直接进入下一页（跳过下面“复制”的代码）；continue 会跳到 while 条件判断
                 start += PGSIZE;
                 continue;
             }

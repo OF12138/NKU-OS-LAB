@@ -70,6 +70,7 @@ static struct proc_struct *alloc_proc(void)
         memset(proc->name, 0, PROC_NAME_LEN + 1);
         list_init(&(proc->list_link)); // 两个链表节点先自指，表示还没挂进任何链表
         list_init(&(proc->hash_link));
+
         // 【lab5 新增】进程退出、等待和父子关系相关的字段：
         proc->exit_code = 0;  // 退出码，do_exit 写入、do_wait 交给父进程
         proc->wait_state = 0; // 不在等待任何事件（do_wait 睡眠时设为 WT_CHILD）
@@ -248,11 +249,7 @@ static void forkret(void)
 // hash_proc - add proc into proc hash_list
 // 以 pid 为键，把 proc 的 hash_link 头插到对应桶的链表中（桶下标 = hash32(pid, 10)，共 1024 个桶）。
 // 目的是让 find_proc 按 pid 查找时不用遍历整个 proc_list。
-static void hash_proc(struct proc_struct *proc)
-{
-    list_add(hash_list + pid_hashfn(proc->pid), &(proc->hash_link));
-}
-
+static void hash_proc(struct proc_struct *proc) { list_add(hash_list + pid_hashfn(proc->pid), &(proc->hash_link));}
 // unhash_proc - delete proc from proc hash_list
 static void unhash_proc(struct proc_struct *proc) {  list_del(&(proc->hash_link));}
 
@@ -267,10 +264,7 @@ struct proc_struct * find_proc(int pid)
         while ((le = list_next(le)) != list)
         {
             struct proc_struct *proc = le2proc(le, hash_link);
-            if (proc->pid == pid)
-            {
-                return proc;
-            }
+            if (proc->pid == pid)  return proc;
         }
     }
     return NULL;
@@ -326,10 +320,7 @@ static int setup_kstack(struct proc_struct *proc)
 
 // put_kstack - free the memory space of process kernel stack
 // setup_kstack 的逆操作：用 kva2page 把内核虚拟地址换回 Page 描述符，再把这 KSTACKPAGE 页还给物理内存管理器。
-static void put_kstack(struct proc_struct *proc)
-{
-    free_pages(kva2page((void *)(proc->kstack)), KSTACKPAGE);
-}
+static void put_kstack(struct proc_struct *proc) { free_pages(kva2page((void *)(proc->kstack)), KSTACKPAGE);}
 
 // setup_pgdir - alloc one page as PDT
 // 【lab5】给 mm 建立一张新的根页表（页目录）：向物理内存管理器要一页，整页复制内核的 boot_pgdir，再挂到 mm->pgdir 上。
@@ -861,63 +852,73 @@ do_exit - 结束当前进程（sys_exit、用户态异常被杀、被 kill 后�
 */
 int do_exit(int error_code)
 {
-    if (current == idleproc)
-    {
-        panic("idleproc exit.\n");
-    }
-    if (current == initproc)
-    {
-        panic("initproc exit.\n");
-    }
+    //结束当前进程：释放用户地址空间、变成僵尸、通知父进程、过继孩子、切走，永不返回
 
+    // 1) 保护：idleproc 是没有其他可运行线程时的保底，initproc 是所有孤儿进程的收养者和最终回收者，
+    //    它们退出都意味着系统出错。lab5 正常结束时最后一行 "initproc exit." 的 panic 就是这里打出来的（预期现象）
+    if (current == idleproc) panic("idleproc exit.\n");
+    if (current == initproc) panic("initproc exit.\n");
+    
     // 2) 释放用户地址空间（内核线程 mm 为 NULL，跳过）
+    // 这一段和 do_execve 里“回收旧地址空间”完全一样：释放的是用户映射、数据页、页表页、根页表页、vma 和 mm。
+    // 顺序上必须先释放资源、再在第 3 步公布 ZOMBIE：一旦成为僵尸，父进程随时可能来回收，
+    // 所以自己能释放的东西要在这之前释放完
     struct mm_struct *mm = current->mm;
     if (mm != NULL)
     {
-        lsatp(boot_pgdir_pa); // 先离开即将被释放的页表
+        lsatp(boot_pgdir_pa); // 先离开即将被释放的页表（当前页表正是要拆的那张，不能边用边拆）
         flush_tlb();
-        if (mm_count_dec(mm) == 0)
+        if (mm_count_dec(mm) == 0) // 共享计数减 1，到 0（没有别的线程再用）才真正释放
         {
-            exit_mmap(mm);
-            put_pgdir(mm);
-            mm_destroy(mm);
+            exit_mmap(mm);   // 释放用户数据页和二、三级页表页
+            put_pgdir(mm);   // 释放根页表页
+            mm_destroy(mm);  // 释放 vma 和 mm_struct
         }
         current->mm = NULL;
-        current->pgdir = boot_pgdir_pa;
+        current->pgdir = boot_pgdir_pa; // pgdir 回到内核页表：这个进程之后不再有用户空间
+        // ![image](../../../.vscode/image-comment/Screenshot-2026-12-03-205616.png)
+        //不过要说实话：do_exit 里的这一行目前是防御性的。进程一旦变僵尸就不会再被调度，pgdir 之后其实没人读。do_execve 里同样的两行才真正有用，因为进程还要继续跑。保留它没有坏处
     }
 
     // 3) 状态转换、唤醒父进程、过继子进程：放在同一个关中断的临界区内，不留下“半更新”的状态
+    // （否则比如刚置了 ZOMBIE 就被时钟中断切走，父进程看到僵尸去回收，而这边的过继还没做完）
     bool intr_flag;
     struct proc_struct *proc;
     local_intr_save(intr_flag);
     {
+        // 公布“我已经死了”：ZOMBIE 让父进程的 do_wait 能识别并回收；exit_code 是留给父进程读取的退出码；
+        // PF_EXITING 标记“正在退出”，do_kill 看到它就不再重复处理（返回 -E_KILLED）
         current->state = PROC_ZOMBIE;
         current->exit_code = error_code;
         current->flags |= PF_EXITING;
 
+        // 通知父进程：如果它正睡在 do_wait 里等孩子（wait_state == WT_CHILD），就唤醒它去回收我
+        // （父进程没在等就什么也不做，它以后调用 do_wait 时会直接看到我这个僵尸）
         proc = current->parent;
-        if (proc->wait_state == WT_CHILD)
-        {
-            wakeup_proc(proc);
-        }
-
-        // 每次摘下子进程链表头（最年轻的子进程 cptr），头插到 initproc 的子进程链上
+        if (proc->wait_state == WT_CHILD) wakeup_proc(proc);
+        
+        // 把“我的孩子们”全部过继给 initproc：我死后它们没有父进程负责 wait，若不过继就永远没人回收。
+        // 孩子们靠 cptr -> optr 串成一条链。每次摘下链头（最年轻的孩子 cptr），再头插到 initproc 的孩子链上，
+        // 循环到我没有孩子为止。这是在手工做 remove_links + set_links 的指针操作，只是不动 proc_list 和计数
         while (current->cptr != NULL)
         {
-            proc = current->cptr;
-            current->cptr = proc->optr;
+            proc = current->cptr;           // proc：本次要过继的孩子
+            current->cptr = proc->optr;     // 我的链头换成它的哥哥
             if (current->cptr != NULL)
             {
                 current->cptr->yptr = NULL; // 摘下头节点后，剩余子链的头没有更年轻的兄弟
             }
 
-            proc->yptr = NULL;
-            if ((proc->optr = initproc->cptr) != NULL)
+            // 头插到 initproc 的孩子链：proc 成为 initproc 最年轻的孩子
+            proc->yptr = NULL;                          // 最年轻，没有弟弟
+            if ((proc->optr = initproc->cptr) != NULL)  // initproc 原来的最年轻孩子变成 proc 的哥哥
             {
-                initproc->cptr->yptr = proc;
+                initproc->cptr->yptr = proc;            // 并反向指回 proc
             }
-            proc->parent = initproc;
-            initproc->cptr = proc;
+            proc->parent = initproc;                    // 改认 initproc 为父进程
+            initproc->cptr = proc;                      // initproc 的链头换成 proc
+            // 如果过继过去的这个孩子早就是僵尸了，而 initproc 正在 do_wait 睡眠，就要唤醒 initproc 去回收它，
+            // 否则 initproc 不知道有新僵尸，会一直睡下去
             if (proc->state == PROC_ZOMBIE && initproc->wait_state == WT_CHILD)
             {
                 wakeup_proc(initproc); // wakeup_proc 会清零 wait_state，所以同一个 initproc 不会被重复唤醒
@@ -927,6 +928,8 @@ int do_exit(int error_code)
     local_intr_restore(intr_flag);
 
     // 4) 切到其他进程；僵尸进程不会再被选中
+    // 此刻 CPU 还运行在我自己的内核栈上（所以栈和 PCB 不能自己释放，由父进程在 do_wait 里回收）。
+    // schedule 会选别的 RUNNABLE 进程，ZOMBIE 状态的我不会被选中，所以永远不会返回
     schedule();
     panic("do_exit will not return!! %d.\n", current->pid);
 }
@@ -939,8 +942,10 @@ do_yield - 当前进程主动让出 CPU（sys_yield 调用）。
 */
 int do_yield(void)
 {
+    // need_resched 是“请调度器重新挑一个进程”的请求标志；这里只是举手示意，不立刻切换。
+    // 系统调用返回时，trap() 末尾检查到它为 1，会调用 schedule()（见 trap.c），那时才真正让出 CPU
     current->need_resched = 1;
-    return 0;
+    return 0; // 不管有没有别的进程可运行，都返回 0（成功）
 }
 
 /*
@@ -956,28 +961,32 @@ do_kill - 请求结束进程 pid（sys_kill 调用）。不在这里直接回收
 int do_kill(int pid)
 {
     struct proc_struct *proc;
-    int ret = -E_INVAL;
+    int ret = -E_INVAL; // 默认返回“参数非法”：pid 找不到（如 -1），或目标是 idleproc/initproc
+    
     bool intr_flag;
-    local_intr_save(intr_flag);
+    local_intr_save(intr_flag);     // 关中断：“检查 PF_EXITING、置标志、唤醒”必须是一个整体，中间被打断可能重复处理或漏掉唤醒
     {
+        // find_proc 在 pid 哈希表里按 pid 找 PCB，找不到返回 NULL；idleproc/initproc 不允许被杀
         if ((proc = find_proc(pid)) != NULL && proc != idleproc && proc != initproc)
         {
-            if (!(proc->flags & PF_EXITING))
+            if (!(proc->flags & PF_EXITING)) // 目标还没在退出
             {
+                // kill 只是“贴一张通知”：置 PF_EXITING，真正的退出由目标进程自己做，
+                // 它在下次回到用户态前（trap() 末尾）或 do_wait 睡醒后，看到这个标志就调用 do_exit(-E_KILLED)。
+                // 不能由 do_kill 直接去释放目标：它可能正在另一个 CPU 上运行，或持有锁和资源
                 proc->flags |= PF_EXITING;
-                if (proc->wait_state & WT_INTERRUPTED)
-                {
-                    wakeup_proc(proc);
-                }
-                ret = 0;
+
+                // 目标如果正睡在“可被打断的等待”里（do_wait 设的 WT_CHILD 带 WT_INTERRUPTED 位），
+                // 要把它叫醒，否则它一直睡着，永远看不到这个标志
+                if (proc->wait_state & WT_INTERRUPTED) wakeup_proc(proc);
+                
+                ret = 0; // 成功
             }
-            else
-            {
-                ret = -E_KILLED;
-            }
+            else ret = -E_KILLED; // 目标已经被杀过，或已经 do_exit 成为僵尸
         }
     }
     local_intr_restore(intr_flag);
+
     return ret;
 }
 

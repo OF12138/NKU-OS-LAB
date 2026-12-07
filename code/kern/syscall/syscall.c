@@ -12,6 +12,7 @@
 系统调用的内核侧：用户程序（user/libs/syscall.c）把系统调用号放进 a0、参数放进 a1~a5 后执行 ecall，
 trap -> exception_handler(CAUSE_USER_ECALL) -> syscall()，由 syscall() 按调用号查下面的分发表 syscalls[]，
 调用对应的 sys_* 函数，再把返回值写回 trapframe 的 a0，sret 后用户程序就从 a0 拿到结果。
+****
 每个 sys_* 只负责把 arg[] 里的原始 64 位参数还原成正确的类型，真正的工作交给 proc.c 的 do_* 函数。
 */
 
@@ -85,8 +86,8 @@ static int sys_putc(uint64_t arg[])
 //lab5 function1 2414099
 // Sv39 页表只读遍历：R/W/X 非零即叶子（也包含大页），否则进入下一级。
 // 只访问内核维护的有效页表，不分配页、不改变映射；高地址按 bit 38 符号扩展。
-static void
-print_pgdir_level(pde_t *table, int level, uintptr_t base) {
+static void print_pgdir_level(pde_t *table, int level, uintptr_t base) 
+{
     // 遍历当前页表的每一项
     for (size_t i = 0; i < NPDEENTRY; i++) {
         pte_t entry = table[i];
@@ -118,8 +119,8 @@ print_pgdir_level(pde_t *table, int level, uintptr_t base) {
 }
 
 // sys_pgdir()：输出当前进程的实际映射及权限；框架没有 print_pgdir 的定义。
-static int
-sys_pgdir(uint64_t arg[]) {
+static int sys_pgdir(uint64_t arg[]) 
+{
     cprintf("pgdir: pid=%d root=%016lx\n", current->pid, (unsigned long)current->pgdir);
     print_pgdir_level((pde_t *)KADDR(current->pgdir), 2, 0);
     return 0;
