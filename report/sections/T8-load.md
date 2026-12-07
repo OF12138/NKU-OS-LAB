@@ -42,7 +42,7 @@ QEMU 的 `loader` 设备会在**客户机上电初始化阶段（早于 OpenSBI 
 
 #### （3）进程执行期：`load_icode` 执行“内存到内存”的解析与段拷贝
 
-当内核线程 `user_main` 调用 `KERNEL_EXECVE` 或 `KERNEL_EXECVE2` 宏（`code/kern/process/proc.c:991-1003`、`1051-1059`）时，只是将已在内存中的 `_binary_obj___user_<prog>_out_start` 指针与长度交给 `kernel_execve()`（`code/kern/process/proc.c:1017-1045`），经 S 态 `ebreak`（`a7 = 10`）陷入内核并分发至 `do_execve() -> load_icode(binary, size)`（`code/kern/process/proc.c:450-593`）。`load_icode()` 无需发起任何磁盘读取，直接按 `code/libs/elf.h:9-47` 解析内存缓冲区中的 ELF 头和 `ELF_PT_LOAD` 程序段头，登记 VMA 并通过 `pgdir_alloc_page()` **一次性分配映射所有段物理页（不做按需调页）**：每个新页先整页 `memset` 清零，再用 `memcpy` 将代码段和数据段内容**从内核 `.data` 段拷贝到用户虚拟地址空间**（`0x800020` 起），使 `p_memsz > p_filesz` 的 `.bss` 区间自然清零；随后登记 1 MiB 用户栈 VMA `[USTACKTOP - USTACKSIZE, USTACKTOP)` 并预先分配映射栈顶 4 页（`code/kern/process/proc.c:552-555`），最终由 `trapentry.S` 中补齐的 `kernel_execve_ret` 将改写好的 `trapframe` 搬至内核栈顶并经 `__trapret` 执行 `sret` 进入用户态。
+当内核线程 `user_main` 调用 `KERNEL_EXECVE` 或 `KERNEL_EXECVE2` 宏（`code/kern/process/proc.c:1000-1012`、`1060-1068`）时，只是将已在内存中的 `_binary_obj___user_<prog>_out_start` 指针与长度交给 `kernel_execve()`（`code/kern/process/proc.c:1026-1054`），经 S 态 `ebreak`（`a7 = 10`）陷入内核并分发至 `do_execve() -> load_icode(binary, size)`（`code/kern/process/proc.c:441-584`）。`load_icode()` 无需发起任何磁盘读取，直接按 `code/libs/elf.h:9-47` 解析内存缓冲区中的 ELF 头和 `ELF_PT_LOAD` 程序段头，登记 VMA 并通过 `pgdir_alloc_page()` **一次性分配映射所有段物理页（不做按需调页）**：每个新页先整页 `memset` 清零，再用 `memcpy` 将代码段和数据段内容**从内核 `.data` 段拷贝到用户虚拟地址空间**（`0x800020` 起），使 `p_memsz > p_filesz` 的 `.bss` 区间自然清零；随后登记 1 MiB 用户栈 VMA `[USTACKTOP - USTACKSIZE, USTACKTOP)` 并预先分配映射栈顶 4 页（`code/kern/process/proc.c:543-546`），最终由 `trapentry.S` 中补齐的 `kernel_execve_ret` 将改写好的 `trapframe` 搬至内核栈顶并经 `__trapret` 执行 `sret` 进入用户态。
 
 ---
 

@@ -1,6 +1,6 @@
 # <center>操作系统 lab5 实验报告</center>
 
-<h5 align="center">实验名称：用户进程管理  完成日期：2026-12-03</h5 align="center">
+<h5 align="center">实验名称：用户进程管理  完成日期：2026-12-07</h5 align="center">
 <h5 align="center">小组成员：2411264-张远、2414099-李云鹏、2413074-刘昀皓</h5 align="center">
 
 
@@ -39,7 +39,7 @@
 
 ## 软件与运行环境
 
-本实验全组继续统一使用 **QEMU 4.1.1**（内置 OpenSBI v0.4），保持 `-device loader,file=bin/ucore.img,addr=0x80200000` 加载行为与前期实验完全一致。物理内存管理器按评测输出要求填回 Lab 2 的 First-Fit 实现（`default_pmm_manager`）；同时在 `code/Makefile` 中保留 gcc 14 及以上版本的 `-Wno-error=int-conversion -Wno-error=incompatible-pointer-types` 兼容项，对评测注入目录单独关闭 `-Wno-incompatible-pointer-types`，并对用户程序目录追加 `-Wno-array-bounds`（兼容 `user/testbss.c` 越界访存测试）与 `-fnon-call-exceptions`（防止 gcc 15 将 `user/divzero.c` 的除零未定义行为优化改写而失去 RISC-V 硬件 `div` 结果 `-1`）。
+本实验全组继续统一使用 **QEMU 4.1.1**（内置 OpenSBI v0.4），保持 `-device loader,file=bin/ucore.img,addr=0x80200000` 加载行为与前期实验完全一致。物理内存管理器按评测输出要求填回 Lab 2 的 First-Fit 实现（`default_pmm_manager`）；Challenge 1 的写时复制（COW）通过 `code/Makefile:82-85` 的编译开关 `COW ?= 1` 默认开启（定义 `-DUCORE_COW`，可通过 `make COW=0` 关闭回退至模块三的整页深拷贝）；同时在 `code/Makefile` 中保留 gcc 14 及以上版本的 `-Wno-error=int-conversion -Wno-error=incompatible-pointer-types` 兼容项，对评测注入目录单独关闭 `-Wno-incompatible-pointer-types`，并对用户程序目录追加 `-Wno-array-bounds`（兼容 `user/testbss.c` 越界访存测试）与 `-fnon-call-exceptions`（防止 gcc 15 将 `user/divzero.c` 的除零未定义行为优化改写而失去 RISC-V 硬件 `div` 结果 `-1`）。
 
 | 成员 | 宿主系统 | QEMU 版本 | 交叉编译工具链 | 调试器版本 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -77,9 +77,9 @@
 
 本实验严格按照“先建通信桥梁、再造首个火种、继而支持繁衍、最后闭环回收”的工程依赖顺序分四步推进：
 
-1. **首先扩充双向异常返回底座并建立用户态系统调用通道（T0 基础 + 功能模块一）**。在引入用户进程前必须先打通系统调用，是因为 U 态程序受硬件特权级与页表 `PTE_U` 位严格限制，既不能执行特权指令，也不能直接操作物理内存或调用 `sbi_console_putchar()` 打印字符；若无系统调用接口，用户程序一旦启动便沦为无法输出、无法退出的“黑盒”。为此，`trapentry.S` 先将 `SAVE_ALL` 与 `RESTORE_ALL` 升级为基于 `sscratch` 的双栈切换机制（U 态运行时 `sscratch` 保存内核栈顶，陷入 S 态后清零防嵌套换栈）；在此之上，功能模块一在 `exception_handler()` 中捕获 `CAUSE_USER_ECALL`，先将 `tf->epc` 前移 4 字节（防止返回后重复执行 `ecall`，也避免被 `sys_exec` 改写后的 `epc` 再被误加 4），再转交 `syscall()` 从 `current->tf` 提取 `a0`（调用号）与 `a1`-`a5`（参数），对稀疏分发表 `syscalls[]` 执行范围与非空检查（非法编号返回 `-E_INVAL` 而非 `panic`），分发至各 `sys_*` 处理函数并把结果写回 `tf->gpr.a0`（其中用户指针校验在 `do_execve`、`do_wait` 内通过 `user_mem_check()` 完成，`sys_pgdir` 补齐了只读 Sv39 多级页表遍历 `print_pgdir_level()` 以输出真实映射与权限）；同时，`exception_handler()` 还识别内核态 `a7 == 10` 的 `CAUSE_BREAKPOINT` 供首进程装载复用，并对用户态访存错误或非法指令通过 `kill_user_on_fault()` 调用 `do_exit(-E_KILLED)` 终止出错进程，隔离内核安全边界。
+1. **首先扩充双向异常返回底座并建立用户态系统调用通道（T0 基础 + 功能模块一）**。在引入用户进程前必须先打通系统调用，是因为 U 态程序受硬件特权级与页表 `PTE_U` 位严格限制，既不能执行特权指令，也不能直接操作物理内存或调用 `sbi_console_putchar()` 打印字符；若无系统调用接口，用户程序一旦启动便沦为无法输出、无法退出的“黑盒”。为此，`trapentry.S` 先将 `SAVE_ALL` 与 `RESTORE_ALL` 升级为基于 `sscratch` 的双栈切换机制（U 态运行时 `sscratch` 保存内核栈顶，陷入 S 态后清零防嵌套换栈）；在此之上，功能模块一在 `exception_handler()` 中捕获 `CAUSE_USER_ECALL`，先将 `tf->epc` 前移 4 字节（防止返回后重复执行 `ecall`，也避免被 `sys_exec` 改写后的 `epc` 再被误加 4），再转交 `syscall()` 从 `current->tf` 提取 `a0`（调用号）与 `a1`-`a5`（参数），对稀疏分发表 `syscalls[]` 执行范围与非空检查（非法编号返回 `-E_INVAL` 而非 `panic`），分发至各 `sys_*` 处理函数并把结果写回 `tf->gpr.a0`（其中用户指针校验在 `do_execve`、`do_wait` 内通过 `user_mem_check()` 完成，`sys_pgdir` 补齐了只读 Sv39 多级页表遍历 `print_pgdir_level()` 以输出真实映射与权限）；同时，`exception_handler()` 还识别内核态 `a7 == 10` 的 `CAUSE_BREAKPOINT` 供首进程装载复用，并在 Challenge 1 扩展下将 `CAUSE_STORE_PAGE_FAULT` 优先交给 `do_pgfault()` 处理写时复制缺页（处理成功直接返回重执行写指令，且不区分 U/S 特权级以覆盖内核代写用户栈场景），其余非法访存或非法指令则对用户态通过 `kill_user_on_fault()` 调用 `do_exit(-E_KILLED)` 终止进程，隔离内核安全边界。
 2. **接着打通从内核线程过渡到第一个用户进程的装载与降权链路（功能模块二）**。有了系统调用与异常返回机制后，紧接着要解决“内核初始化后一直处于 S 态，如何第一次进入 U 态执行用户代码”的引导难题。系统在 `proc_init()` 创建 `idleproc`（PID 0）与 `initproc`（PID 1）后，由 `init_main()` 继续派生过渡内核线程 `user_main()`（PID 2，`kernel_thread` 传入 `CLONE_VM`）并循环调用 `do_wait(0, NULL)` 阻塞等待全部用户进程退出回收。`user_main()` 借助 `KERNEL_EXECVE` 宏定位预链接在内核 `.data` 段中的用户 ELF 镜像，调用 `kernel_execve()`：由于 S 态执行 `ecall` 会陷入 M 态 OpenSBI，无法进入内核 trap 入口，故 `kernel_execve()` 将 `a0 = SYS_exec`、`a1`-`a4`（64 位参数用 `ld` 读取）及约定暗号 `a7 = 10` 装入寄存器，在 `.option norvc` 下执行 4 字节 `ebreak` 人为触发内核态 trap；`exception_handler()` 捕获后将 `epc += 4` 并调用 `syscall() -> sys_exec -> do_execve() -> load_icode()`，新建 `mm_struct` 与独立根页表，逐段解析 `ELF_PT_LOAD` 登记 VMA 并**一次性分配映射所有段物理页**（新页整页清零再拷贝文件内容，`.bss` 自然清零，**不做按需调页**），登记 1 MiB 用户栈 VMA `[USTACKTOP - USTACKSIZE, USTACKTOP)` 并**预先映射栈顶 4 页**，随后切换 `satp` 并将 `trapframe` 改写为 `epc = elf->e_entry`、`gpr.sp = USTACKTOP`、`status` 清零 `SSTATUS_SPP`/`SSTATUS_SIE` 且置位 `SSTATUS_SPIE`；最后由本组在 `trapentry.S` 中补齐的汇编函数 `kernel_execve_ret(tf, current->kstack + KSTACKSIZE)` 将位于内核栈中部的 `trapframe` 从高地址向低地址（防重叠）整体搬移至本进程内核栈最顶端，抛弃不再返回的旧内核栈帧，并跳转至 `__trapret`，借 `RESTORE_ALL` 检测到 `SPP = 0` 写入 `sscratch = kstacktop` 后执行 `sret`，完成首次从 S 态到 U 态的跃迁。
-3. **然后实现用户进程的完整复制与进程树挂载（功能模块三）**。单个用户进程成功运行后，操作系统需要具备从父进程派生并发子进程的能力。Lab 4 的 `do_fork()` 只服务于共享内核空间的内核线程（`copy_mm()` 为空操作），功能模块三在此基础上补齐了用户地址空间的深拷贝链路：`copy_mm()` 创建子进程专属 `mm_struct` 并通过 `setup_pgdir()` 建立新页表（同时拷贝 `boot_pgdir_va` 的高半区内核映射，使子进程陷入内核时仍能访问内核空间），随后调用 `dup_mmap() -> copy_range()` 按父进程的 `vma_struct` 链表逐段分配新物理页、复制页内数据并建立同权限 PTE 映射（在 Challenge 1 的 COW 扩展中则改为共享只读页并延迟至写缺页时复制）。配合 `copy_thread()` 将子进程 `tf->gpr.a0` 设为 `0`、`set_links()` 原子维护进程链表与父子兄弟关系（`cptr`/`yptr`/`optr`）及 `wakeup_proc()` 置位可运行态，实现了“父进程返回子 PID、子进程经 `forkret` 返回 0”的标准 `fork` 语义。
+3. **然后实现用户进程的完整复制与进程树挂载（功能模块三 + Challenge 1 COW 扩展）**。单个用户进程成功运行后，操作系统需要具备从父进程派生并发子进程的能力。Lab 4 的 `do_fork()` 只服务于共享内核空间的内核线程（`copy_mm()` 为空操作），功能模块三在此基础上补齐了用户地址空间的复制链路：`copy_mm()` 创建子进程专属 `mm_struct` 并通过 `setup_pgdir()` 建立新页表（同时拷贝 `boot_pgdir_va` 的高半区内核映射，使子进程陷入内核时仍能访问内核空间），随后调用 `dup_mmap() -> copy_range()` 按父进程的 `vma_struct` 链表复制映射。在基础模块三中（可通过 `make COW=0` 切回），`copy_range()` 逐页分配新物理页、拷贝整页数据并建立同权限 PTE 映射；在 Challenge 1（默认编译配置 `COW ?= 1`，定义 `UCORE_COW`）中，`dup_mmap()` 将 `share` 置为 `1` 改为 **Copy on Write（写时复制）**：`fork` 时不再复制数据页，而是让父子共享同一物理页并由 `page_insert()` 递增 `page_ref` 引用计数——可写页（或已有 `PTE_COW` 页）在父子页表中均清除 `PTE_W`、置位 Sv39 RSW 软件位 `PTE_COW` 并刷新父进程 TLB，只读页直接只读共享而不加 `PTE_COW`；待任一方（包括内核在 `do_wait`/`copy_to_user` 中代写用户栈）写入触发 `CAUSE_STORE_PAGE_FAULT` 时，再由 `do_pgfault() -> cow_copy_page()` 延迟分配新页拷贝（若 `page_ref == 1` 则原地恢复 `PTE_W` 复用）并直接返回重执行写指令。配合 `copy_thread()` 将子进程 `tf->gpr.a0` 设为 `0`、`set_links()` 原子维护进程链表与父子兄弟关系（`cptr`/`yptr`/`optr`）及 `wakeup_proc()` 置位可运行态，实现了“父进程返回子 PID、子进程经 `forkret` 返回 0”的标准 `fork` 语义。
 4. **最后完善进程退出、父子同步回收与时间片抢占控制（功能模块四 + `do_wait` 协同）**。进程生命周期的最后一环是资源清理与异常控制。由于进程执行退出代码时仍运行在自己的内核栈上且依赖自身 PCB 参与最后一次调度切换，无法“自己释放自己”，故必须拆分为 `do_exit()` 与父进程 `do_wait()` 两阶段配合：`do_exit()` 先禁止 `idleproc`/`initproc` 退出（直接 `panic`），若持有用户地址空间则先 `lsatp(boot_pgdir_pa)` 切回内核页表并在 `mm_count_dec(mm)` 归零后依次调用 `exit_mmap()`、`put_pgdir()`、`mm_destroy()` 彻底归还用户虚拟地址空间与页表物理页；随后在同一个关中断临界区内原子完成状态转换与关系维护——先将自身状态置为 `PROC_ZOMBIE`、写入 `exit_code` 并置位 `PF_EXITING`，接着唤醒处于 `WT_CHILD` 等待态的父进程，再把当前进程残存的子进程逐一从子链头摘下（同步清空剩余子链新头的 `yptr`）并头插过继给 `initproc`（若过继的子进程已是僵尸且 `initproc` 正处于 `WT_CHILD`，一并唤醒 `initproc`），最后调用 `schedule()` 永久让出 CPU；被唤醒的父进程在 `do_wait()` 中完成摘除哈希表与进程树链接（`unhash_proc`、`remove_links`）、释放子进程内核栈（`put_kstack`）与销毁 PCB（`kfree`）的最终收尾。与此同时，`do_yield()` 仅置位 `current->need_resched = 1` 并返回 `0`，把实际切换延迟至 `trap()` 返回用户态前的统一调度点；`do_kill()` 在关中断临界区内拒绝非法 PID 或 `idleproc`/`initproc`（返回 `-E_INVAL`），对已在退出中的进程返回 `-E_KILLED`，否则置位 `PF_EXITING` 并在目标处于 `WT_INTERRUPTED` 睡眠时唤醒它，使其在 `do_wait()` 醒来或 `trap()` 返回用户态前主动调用 `do_exit(-E_KILLED)`；而 `interrupt_handler()` 每 `TICK_NUM` 次时钟中断置位 `current->need_resched` 并在 `trap()` 返回 U 态前调用 `schedule()`，使死循环用户程序也能被公平抢占，从而完整闭合了用户进程的创建、执行、并发、抢占与消亡全链路。
 
 
@@ -1105,7 +1105,234 @@ int do_kill(int pid);
 **运行末尾与验证边界。** 执行普通 `make qemu` 时，系统会在打印 `all user-mode processes have quit.` 和 `init check memory pass.` 之后触发 `initproc exit.` 的保护性 `panic`：这是因为 `init_main` 正常返回后，内核线程退出入口调用了 `do_exit`，而 `initproc` 按设计不允许退出，属于预期收尾行为而非用户测例中途失败。此外，`init_main` 中的检查能断言父子链清空、`nr_process == 2` 且全局进程链仅剩 `initproc`；但由于框架中 `kallocated()` 恒为 0，且物理空闲页相等断言已因 SLOB 分配器缓存原因在功能模块二中取消，因此 `init check memory pass.` 本身不能单独证明零内存泄漏，内存安全仍需依靠正确的 `mm` 引用计数与分阶段回收顺序来保证。
 
 
-> **【待补】分支任务：gdb 调试系统调用以及返回（T6，lyp）** <!-- fill:T6-*.md -->
+## 分支任务：gdb 调试系统调用以及返回
+
+**负责人：** 2414099-李云鹏（lyp）
+
+### 1. 调试目标与环境
+
+本任务通过“双 GDB”协同调试，完整观察一次系统调用如何借由 `ecall` 从 U 态陷入 S 态内核，再经 `sret` 返回原用户程序。实验选取 `hello` 用户程序中的 `getpid()` 作为观察对象，原因有两点：一是 `getpid` 的内核实现仅返回 `current->pid`，返回值直观、易于核对；二是仓库默认启动的 `exit` 程序既未调用 `getpid`，其 `exit` 系统调用本身也不会返回原用户程序，无法展示同一次调用的完整往返闭环。
+
+实验在 WSL 环境下进行，按全组统一约定使用带调试信息的 QEMU 4.1.1（源码位于 `/home/lenovo/Environment/qemu-4.1.1/`）。调试过程共开启三个终端，分工如下：
+
+| 终端 | 执行内容 | 观察对象 |
+|---|---|---|
+| 终端 1 | `make debug` | 启动 QEMU，输出 ucore 串口信息 |
+| 终端 2 | 普通 GDB attach QEMU 进程 | 模拟器自身的 C 源码与模拟 CPU 状态 `env` |
+| 终端 3 | `make gdb` 启动 RISC-V GDB | 客户机 ucore 与用户程序的汇编指令及寄存器 |
+
+需要注意的是，两个 GDB 处于不同的抽象层次：终端 3 的 `si` 推进一条客户机 RISC-V 指令，而终端 2 的 `n` 推进宿主机上 QEMU 的 C 语句。一旦 QEMU 被终端 2 的断点暂停，整个模拟器的执行循环都会挂起，终端 3 此前发出的单步请求也随之阻塞，必须先在终端 2 执行 `c` 恢复 QEMU，客户机侧才能继续推进。
+
+### 2. 从用户态 `getpid` 定位到 `ecall`
+
+先在 `code/` 目录下构建 `hello` 并启动调试会话：
+
+```bash
+make build-hello
+make debug
+```
+
+分别在终端 2（attach QEMU）与终端 3（`make gdb`）完成连接后，先确保终端 2 处于 `Continuing` 状态，避免阻塞客户机启动。接着在终端 3 加载用户程序符号表并在 `getpid` 处设置断点：
+
+```gdb
+add-symbol-file obj/__user_hello.out
+b getpid
+c
+```
+
+加载符号表时若提示确认，输入 `y`。这一步有两个细节值得说明：其一，`make gdb` 默认只加载内核符号 `bin/kernel`，而用户程序是独立编译链接的 ELF、再作为原始字节流嵌入内核镜像的，因此必须显式加载 `obj/__user_hello.out` 才能识别用户态函数符号；其二，用户态与内核态均存在名为 `syscall` 的函数，直接对 `syscall` 下断点容易混淆，从用户态 `getpid` 入口切入更加清晰。
+
+用户态从 `main` 到 `ecall` 的调用链如下：
+
+```text
+user/hello.c: main
+  → user/libs/ulib.c: getpid
+  → user/libs/syscall.c: sys_getpid
+  → syscall(SYS_getpid)
+  → ecall
+```
+
+命中断点后，在终端 3 交替执行 `x/i $pc` 与 `si`，直至当前反汇编指令显示为 `ecall` 时停止单步，使其保持在“即将执行但尚未执行”的状态。
+
+按本实验的 RISC-V 系统调用 ABI，调用号与返回值均通过 `a0` 传递，其余参数依次放入 `a1`～`a5`。结合 `libs/unistd.h` 中的定义 `SYS_getpid = 18`，执行该 `ecall` 时传入的系统调用号应为 `18`。（注：本次保留的截图聚焦于异常陷入与返回边界，未额外截取进入 `ecall` 前 `a0 = 18` 的寄存器读数；上述调用号对应关系由用户态调用链与源码定义确认。）
+
+### 3. QEMU 如何处理 `ecall` 并进入内核
+
+#### 3.1 调试操作与实测状态
+
+在终端 3 停于 `ecall` 后，切回终端 2 按 `Ctrl+C` 暂停 QEMU，设置一次性条件断点并恢复运行：
+
+```gdb
+tbreak riscv_raise_exception if exception == 8
+c
+```
+
+随后在终端 3 执行 `si` 触发该 `ecall`，终端 2 立刻命中断点。这里需要区分两个容易混淆的编号：`exception == 8` 是 RISC-V 硬件架构定义的异常原因号（`CAUSE_USER_ECALL`，表示 U 态发起的环境调用），而 `18` 是 ucore 在操作系统层定义的 `SYS_getpid` 系统调用号。
+
+在终端 2 查看异常抛出瞬间的模拟 CPU 状态，再直接将断点推进至异常投递函数 `riscv_cpu_do_interrupt`：
+
+```gdb
+p env->priv
+p/x env->pc
+tbreak riscv_cpu_do_interrupt
+c
+```
+
+命中 `riscv_cpu_do_interrupt` 后，使用 `n` 单步跟踪，待 `riscv_cpu_set_mode(env, PRV_S);` 执行完毕后停止，再逐条读取关键状态：
+
+```gdb
+p env->priv
+p/x env->scause
+p/x env->sepc
+p/x env->pc
+```
+
+![](./images/T6-priv-change.png)
+<p align="center">图 4　ecall 的处理：右侧 ucore 停在 0x8000a0 的 ecall，中间 QEMU 把模拟 CPU 的特权级由 0（U）切换为 1（S）</p>
+
+截图中直接观测到的状态变化汇总如下：
+
+| 检查项 | 实测值 | 含义 |
+|---|---|---|
+| 执行 `ecall` 前的客户机 PC | `0x8000a0` | 用户库中 `ecall` 指令的虚拟地址 |
+| `env->priv` | `0 → 1` | 特权级由 U 态（0）切换为 S 态（1） |
+| `env->scause` | `0x8` | 来自用户态的 ECALL 同步异常 |
+| `env->sepc` | `0x8000a0` | 保存触发异常的指令地址 |
+| 更新后的 `env->pc` | `0xffffffffc0200f14` | 跳转至 ucore 内核异常入口 |
+
+#### 3.2 QEMU 4.1.1 源码关键流程
+
+结合 QEMU 4.1.1 源码，一次 `ecall` 的模拟执行跨越了“指令翻译”与“异常投递”四个衔接环节：
+
+1. **翻译阶段生成异常操作**：`target/riscv/insn_trans/trans_privileged.inc.c` 中的 `trans_ecall` 调用 `generate_exception`；后者位于 `target/riscv/translate.c`，负责生成保存当前客户机 PC 以及调用异常 helper 的 TCG 中间操作。
+2. **运行时抛出异常并退出翻译块**：翻译后的宿主机代码执行到该指令时，经 `helper_raise_exception` 进入 `target/riscv/op_helper.c` 的 `riscv_raise_exception`，将异常号写入 `cs->exception_index`，随即调用 `cpu_loop_exit_restore` 跳出当前翻译块、回到主执行循环。需要注意，此时仅完成了“异常登记”，尚未发生 U→S 的特权级切换。
+3. **主循环投递并修正异常原因**：回到执行循环后，QEMU 调用 `target/riscv/cpu_helper.c` 中的 `riscv_cpu_do_interrupt` 处理挂起异常。该函数会先结合当前特权级对异常原因做修正（QEMU 4.1.1 翻译阶段统一生成 U 态 ECALL 原因，再于此处按发起异常时的特权级映射；本次来自 U 态，因此仍为 `8`），再依据当前特权级与 `medeleg` 委托寄存器决定交由 M 态还是 S 态处理。
+4. **建立 S 态现场并切换特权级**：本次异常被委托至 S 态分支。函数将原 `SIE` 保存至 `SPIE`、原特权级保存至 `SPP` 并清除 `SIE`，随后写入 `scause`、`sepc` 与附加异常信息，依据 `stvec` 基地址设置新的 `env->pc`（同步 ECALL 不使用异步中断的向量偏移），最后调用 `riscv_cpu_set_mode(env, PRV_S)` 将特权级切入 S 态。
+
+上述源码与截图完全吻合：在 QEMU 中，“硬件自动跳转并切换特权级”本质上就是对 `CPURISCVState` 结构体字段的软件赋值。值得一提的是，QEMU 4.1.1 并未单独为 `sstatus` 开辟字段，而是将其作为 `env->mstatus` 的受限视图共享状态位，因此函数内直接更新 `env->mstatus` 即可同步完成 S 态控制位的保存与切换。
+
+### 4. 内核完成 `getpid` 并准备异常返回
+
+当 QEMU 将 `env->pc` 更新为内核异常入口 `0xffffffffc0200f14` 后，控制权正式移交 ucore。本次两张截图主要定格在陷入内核与返回用户态两个特权级边界，其间的内核处理流程可结合仓库源码梳理如下：
+
+```text
+__alltraps / SAVE_ALL
+  → trap
+  → exception_handler（tf->epc += 4）
+  → syscall（按 a0 分发）
+  → sys_getpid（返回 current->pid）
+  → 将返回值写回 tf->gpr.a0
+  → __trapret / RESTORE_ALL
+  → sret
+```
+
+具体而言，`SAVE_ALL` 先通过 `sscratch` 切换至内核栈，并在栈上保存全部通用寄存器与相关 CSR；`exception_handler` 识别出 `CAUSE_USER_ECALL` 后，先将 `tf->epc` 增加 `4` 以越过已执行的 `ecall`，再调用 `syscall` 查表分发至 `sys_getpid`；`sys_getpid` 返回当前进程的 `current->pid` 并由 `syscall` 写回 `tf->gpr.a0`；最后 `__trapret` 中的 `RESTORE_ALL` 恢复 `sstatus`、`sepc`、通用寄存器及用户栈指针，为 `sret` 做好准备。
+
+这里清晰体现了**硬件（模拟器）与操作系统内核的职责分工**：QEMU 模拟的硬件异常机制只负责将 `sepc` 设为触发异常的 `ecall` 本身（`0x8000a0`），而将返回地址推进到下一条指令（`0x8000a4`）是由 ucore 的 `tf->epc += 4` 完成的。若内核漏掉这一步，`sret` 返回用户态后就会原地重复执行同一条 `ecall`。
+
+### 5. 跟踪 `sret` 返回用户态
+
+#### 5.1 调试操作与实测状态
+
+先在终端 2 输入 `c` 恢复 QEMU，使终端 3 之前的 `si` 得以完成。随后在终端 3 对当前源码中 `sret` 所在行设置一次性断点，并检查返回前的指令与返回值寄存器 `a0`：
+
+```gdb
+tbreak kern/trap/trapentry.S:187
+c
+x/i $pc
+i r a0
+```
+
+断点命中 `__trapret+86`（地址 `0xffffffffc0200fda`），反汇编显示为 `sret`，此时 `a0 = 2`。由于 GDB 停在某行时该行尚未执行，直接停在 `sret` 即可观察执行前的完整现场，无需额外向前寻找上一条指令（具体行号与地址以本次编译构建为准）。
+
+接着切到终端 2，按 `Ctrl+C` 暂停 QEMU，在 `helper_sret` 处下一次性断点并继续：
+
+```gdb
+tbreak helper_sret
+c
+```
+
+回到终端 3 执行 `si`，终端 2 随即命中 `helper_sret`。在终端 2 连续使用 `n` 单步至 `return retpc;` 所在行（执行 `return` 之前），检查特权级与返回目标地址：
+
+```gdb
+p env->priv
+p/x retpc
+```
+
+确认无误后，在终端 2 输入 `c` 恢复 QEMU，等待终端 3 的单步完成，再在终端 3 反汇编当前指令及后续指令序列：
+
+```gdb
+x/i $pc
+x/7i $pc
+```
+
+![](./images/T6-sret.png)
+<p align="center">图 5　sret 的处理：中间 QEMU 已把特权级恢复为 U 态并算出返回地址，右侧 ucore 经 sret 回到用户库的下一条指令</p>
+
+关键观测结果汇总如下：
+
+| 检查项 | 实测值 | 结论 |
+|---|---|---|
+| 执行 `sret` 前的 PC | `0xffffffffc0200fda` | 位于内核异常返回路径 `__trapret` |
+| 执行 `sret` 前的 `a0` | `2` | 已恢复系统调用返回值，与启动输出的 `hello` PID（2）一致 |
+| `helper_sret` 返回前的 `env->priv` | `0` | 模拟 CPU 已切回 U 态 |
+| `retpc` | `0x8000a4` | 返回目标恰好等于 `0x8000a0 + 4` |
+| 客户机单步完成后的 PC | `0x8000a4` | 控制流已实际回到用户态代码 |
+| 返回后的当前指令 | `sd a0,28(sp)` | 用户库将 `a0` 中的返回值存入局部变量 |
+
+#### 5.2 QEMU 4.1.1 的恢复逻辑
+
+与 `ecall` 类似，`sret` 同样分为翻译与运行两步：`trans_sret` 在翻译阶段生成对 `helper_sret` 的调用，并安排将其返回值写回客户机 PC。运行时，`target/riscv/op_helper.c` 中的 `helper_sret` 先校验当前特权级、返回地址对齐及 `TSR` 限制，再从 `env->sepc` 读取返回目标 `retpc`，并从 `mstatus.SPP` 提取异常前的特权级 `prev_priv`。
+
+按本实验使用的 **QEMU 4.1.1 源码实现**，`helper_sret` 会将 `SPIE` 恢复至 `SIE`，随后将 `SPIE` 清零、将 `SPP` 设为 U 态，调用 `riscv_cpu_set_mode(env, prev_priv)` 切回目标特权级（本次 `prev_priv = 0`，即 U 态），写回 `mstatus` 并返回 `retpc`。（注：此处将 `SPIE` 清零属于 QEMU 4.1.1 这一特定版本的实现行为，并非所有 RISC-V 规范版本或新版 QEMU 的通用行为。）
+
+需要留意一个验证细节：在 `return retpc;` 之前，`env->priv` 已经变为 `0`，但 `helper_sret` 本身只是返回目标地址，真正将其写回客户机 PC 由外层翻译生成的 TCG 代码衔接完成。因此，仅在终端 2 看到 `retpc = 0x8000a4` 尚不足以证明客户机已经落地，还必须恢复 QEMU 让终端 3 的 `si` 完成，再确认客户机 `$pc` 确实落在 `0x8000a4` 处的 `sd a0,28(sp)`。上面的截图同时给出了这两层证据。
+
+### 6. TCG 指令翻译及与 Lab2 地址翻译的联系
+
+**TCG（Tiny Code Generator）** 是 QEMU 实现动态二进制翻译的核心引擎。由于宿主机 CPU（x86_64）无法直接执行客户机（RISC-V）指令，QEMU 在运行时会以基本块（Translation Block，TB）为单位解码客户机指令，先翻译为与架构无关的 TCG 中间操作，再编译为宿主机原生机器码并缓存复用；对于特权切换、CSR 维护等复杂语义，TCG 则通过生成对 C helper 函数的调用来完成。
+
+本次调试的 `ecall` 与 `sret` 在 TCG 框架下的完整路径可以对照如下：
+
+```text
+ecall → trans_ecall → 生成异常相关 TCG 操作
+      → 运行时 helper_raise_exception → riscv_raise_exception
+      → CPU 执行循环 → riscv_cpu_do_interrupt
+
+sret  → trans_sret → 生成调用 helper_sret 并写回 PC 的 TCG 操作
+      → 运行时 helper_sret → 恢复状态并返回目标地址 → 写回客户机 PC
+```
+
+这里容易产生一个误解：看到 `trans_*` 中调用了 `gen_helper_*`，便以为翻译阶段就已经执行了该指令的硬件语义。实际上，`gen_helper_*` 只是在**生成**“运行时去调用对应 helper”的中间代码；真正改变 `env->priv`、`sepc`、`pc` 的是运行阶段的异常函数与 `helper_sret`。本次调试的断点正落在运行阶段，而 `trans_ecall`、`trans_sret` 的翻译逻辑通过阅读 QEMU 4.1.1 源码确认——并且由于 TB 存在缓存复用机制，指令再次执行时也未必会重新进入 `trans_*`。
+
+回看 Lab2 的双 GDB 实验，它同样运行在 QEMU 的 TCG 框架之下，但当时聚焦的是另一种“翻译”——**访存地址翻译**。两者的区别与联系如下：
+
+| 比较项 | TCG 指令翻译 | Lab2 的地址翻译 |
+|---|---|---|
+| 输入与输出 | 客户机指令 → TCG 中间操作 → 宿主机机器码 | 客户机虚拟地址（GVA） → 客户机物理地址（GPA） |
+| 核心目的 | 让宿主机模拟执行客户机指令的语义 | 模拟硬件 MMU、多级页表遍历与访问权限检查 |
+| 典型路径 | `trans_ecall`、`trans_sret`、代码生成与 C helper | SoftMMU / 软件 TLB 路径、RISC-V 页表遍历 `get_physical_address` |
+| 两者联系 | TCG 翻译访存指令时生成对内存访问辅助路径的调用 | 当软件 TLB 未命中时触发页表遍历，结果供翻译后的客户机访存指令使用 |
+
+由此可见，Lab2 的实验确实处于 TCG 执行体系之中：客户机内核的取指与访存都是由 TCG 翻译后的宿主机代码及其辅助函数驱动的，地址转换正是模拟访存指令时不可或缺的一环。但二者分属不同层次——**TCG 指令翻译不等同于虚拟地址到物理地址的转换**，且由于软件 TLB 缓存的存在，翻译后的访存代码在 TLB 命中时走快速路径，并非每次访存都要重新遍历页表。
+
+### 7. 调试迭代与体会
+
+#### 7.1 调试排错与大模型协作记录
+
+本次实验由本人实际操作三个终端并截取关键状态，过程中与大模型（Codex）结合仓库源码、实验指导书和终端截图定位下一步动作与排查异常。遇到的主要问题与调整如下：
+
+| 情景或错误 | 排查思路与模型分析 | 实际调整与结论 |
+|---|---|---|
+| 命中 `riscv_raise_exception` 后单步进入 `cpu_exec`，误以为已进入内核 | 区分“登记异常并退出当前 TB”与“主循环投递异常并切换特权级”两个阶段 | 直接使用 `tbreak riscv_cpu_do_interrupt` 跳至投递函数，避免在执行循环内盲目单步 |
+| 执行 `p/i $pc` 报错 `Format letter "i" is meaningless in "print" command.` | 指令反汇编属于检查内存的 `x` 命令，而非 `print` 的格式符 | 改用 `x/i $pc` 查看当前指令，返回用户态后用 `x/7i $pc` 确认后续指令序列 |
+| 返回用户态后 GDB 显示 `syscall(num=2)`，容易与系统调用号 `18` 混淆 | 结合优化编译的调试信息与 ABI（`a0` 同时承载调用号和返回值）分析，此时 `a0` 已被返回值覆盖 | 将 `2` 与 `hello` 的启动 PID 对照确认其为返回值；调用号 `18` 依据源码与调用链说明，不以返回后的局部变量显示反推入口值 |
+
+#### 7.2 调试收获：从“软件模拟硬件”看系统调用分工
+
+1. **为复杂调试设定明确的“完成判据”**：在双 GDB 环境下容易迷失于单步跟踪。把每阶段目标落到具体可观测的状态——进入内核核对 `priv: 0→1`、`scause = 8`、`sepc` 与入口 PC；返回用户态核对 `priv = 0`、`retpc = 0x8000a4` 以及恢复 QEMU 后客户机实际 `$pc`——能够大幅减少盲目单步。
+2. **厘清宿主与客户机的双层执行关系**：宿主机 GDB 停在 QEMU 源码时，客户机并非死锁，而是承载它的“虚拟 CPU 进程”被整体暂停了。明确谁在等待谁，才能在三个终端之间顺畅切换。
+3. **直观理解硬件（模拟器）与操作系统的边界**：阅读 QEMU 源码并单步观察后，原本抽象的“硬件自动陷入与返回”变得非常具象——模拟器用普通 C 代码维护 `env->priv`、`mstatus`、`scause`、`sepc` 与 `pc`，但**并不会**替内核保存全部通用寄存器、切换内核栈，也不会自动把 `sepc` 推进到下一条指令。正是模拟器完成的特权级与 CSR 切换，叠加 ucore 在 `SAVE_ALL`/`exception_handler`/`RESTORE_ALL` 中完成的软件现场维护，才共同构成了一次完整的系统调用闭环。
 
 
 ## Challenge 1：Copy on Write 与 Dirty COW
@@ -1184,10 +1411,10 @@ case CAUSE_STORE_PAGE_FAULT:
 
 ### COW 状态机
 
-把一个用户页的状态按页表项标志和引用计数划分，可写 vma 中的页在 ①②③ 之间转换，只读 vma 中的页在 ④⑤ 之间转换，如图 4 所示。
+把一个用户页的状态按页表项标志和引用计数划分，可写 vma 中的页在 ①②③ 之间转换，只读 vma 中的页在 ④⑤ 之间转换，如图 6 所示。
 
 ![](./images/T5-cow-fsm.png)
-<p align="center">图 4　COW 下用户页的状态转换</p>
+<p align="center">图 6　COW 下用户页的状态转换</p>
 
 | 当前状态 | 事件 | 新状态 | 内核动作 |
 |---|---|---|---|
@@ -1230,10 +1457,10 @@ ucore 没有文件系统和页缓存，也没有同一地址空间的多线程�
 | 另一个线程的 `madvise(MADV_DONTNEED)` 及随后的缺页 | `COW_FW_RACE`：在打破 COW 与重新查找之间确定性地执行一次 `cow_race_zap`，丢掉私有副本，页表项恢复为原始页和原权限 |
 | 旧代码去掉 `FOLL_WRITE` / 修复后的 `FOLL_COW` + dirty | `COW_FW_BUGGY` 选择漏洞逻辑，否则用修复逻辑 |
 
-真实漏洞要靠两个线程反复竞争才能碰上时间窗口。这里把竞争固定插在窗口里，每次运行的结果都相同，便于观察和测试。两种逻辑的执行过程如图 5 所示。
+真实漏洞要靠两个线程反复竞争才能碰上时间窗口。这里把竞争固定插在窗口里，每次运行的结果都相同，便于观察和测试。两种逻辑的执行过程如图 7 所示。
 
 ![](./images/T5-dirty-cow.png)
-<p align="center">图 5　Dirty COW 的漏洞路径与修复路径</p>
+<p align="center">图 7　Dirty COW 的漏洞路径与修复路径</p>
 
 `cow_force_write` 的循环与 Linux 的 `get_user_pages` 对应：
 
@@ -1276,15 +1503,15 @@ for (int round = 0; ; round++) {
 | 连续 fork 两个子进程，引用计数 3；一个写后另一个仍共享，引用计数 2 | ② 中 fork 与复制 |
 | `.rodata` 页 fork 后只读共享、不带 COW；子进程写它被杀，父进程内容不变 | ④ 及普通写 |
 
-第五项中两个子进程的先后顺序不能靠固定次数的 `yield` 保证，所以第一个子进程循环 `yield` 直到引用计数到 3 才写，第二个循环到引用计数离开 3 才检查。运行结果见图 6：
+第五项中两个子进程的先后顺序不能靠固定次数的 `yield` 保证，所以第一个子进程循环 `yield` 直到引用计数到 3 才写，第二个循环到引用计数离开 3 才检查。运行结果见图 8：
 
 ![](./images/T5-cowtest.png)
-<p align="center">图 6　cowtest 运行结果（COW=1）</p>
+<p align="center">图 8　cowtest 运行结果（COW=1）</p>
 
-**dirtycow** 依次运行三个场景，每个场景 fork 一个子进程做强制写，子进程把自己看到的 `secret[0]` 作为退出码带回，父进程再读自己的 `secret[0]`。结果如图 7：前两个场景中父进程看到的仍是 `'u'`；第三个场景中父进程看到 `'X'`，只读页被改写，漏洞复现。
+**dirtycow** 依次运行三个场景，每个场景 fork 一个子进程做强制写，子进程把自己看到的 `secret[0]` 作为退出码带回，父进程再读自己的 `secret[0]`。结果如图 9：前两个场景中父进程看到的仍是 `'u'`；第三个场景中父进程看到 `'X'`，只读页被改写，漏洞复现。
 
 ![](./images/T5-dirtycow.png)
-<p align="center">图 7　dirtycow 运行结果：只有“漏洞逻辑 + 竞争”改写了共享的只读页</p>
+<p align="center">图 9　dirtycow 运行结果：只有“漏洞逻辑 + 竞争”改写了共享的只读页</p>
 
 **两种编译开关下的结果（WSL，gcc 15.1.0，QEMU 4.1.1）：**
 
@@ -1492,9 +1719,9 @@ int cowctl(int cmd, const void *addr, uintptr_t arg, uint32_t flags);
 
 #### （1）编译链接期：用户 ELF 作为原始字节流嵌入内核 `.data` 段
 
-首先，`code/Makefile:187-196` 中的 `uprog_ld` 规则将 `code/user/*.c`（如 `exit.c`、`hello.c`、`forktest.c` 等 13 个测试程序）与用户态库 `UOBJS`（含入口汇编 `code/user/libs/initcode.S:1-6` 的 `_start` 和 `code/user/libs/umain.c:5-9` 的 `umain`）按照用户链接脚本 `code/tools/user.ld:4-38`（入口 `_start`，起始虚拟地址 `0x800020`）独立编译链接，生成完整的 64 位 RISC-V ELF 可执行文件 `obj/__user_<prog>.out`。
+首先，`code/Makefile:193-202` 中的 `uprog_ld` 规则将 `code/user/*.c`（如 `exit.c`、`hello.c`、`forktest.c`、`cowtest.c`、`dirtycow.c` 等用户测试程序）与用户态库 `UOBJS`（含入口汇编 `code/user/libs/initcode.S:1-6` 的 `_start` 和 `code/user/libs/umain.c:5-9` 的 `umain`）按照用户链接脚本 `code/tools/user.ld:4-38`（入口 `_start`，起始虚拟地址 `0x800020`）独立编译链接，生成完整的 64 位 RISC-V ELF 可执行文件 `obj/__user_<prog>.out`。
 
-随后，在 `code/Makefile:250-252` 链接生成内核 ELF 文件 `bin/kernel` 时，链接器通过 `--format=binary` 切换输入解析模式：
+随后，在 `code/Makefile:256-258` 链接生成内核 ELF 文件 `bin/kernel` 时，链接器通过 `--format=binary` 切换输入解析模式：
 
 ```makefile
 $(V)$(LD) $(LDFLAGS) -T tools/kernel.ld -o $@ $(KOBJS) --format=binary $(USER_BINS) --format=default
@@ -1506,11 +1733,11 @@ $(V)$(LD) $(LDFLAGS) -T tools/kernel.ld -o $@ $(KOBJS) --format=binary $(USER_BI
 - `_binary_obj___user_<prog>_out_end`：该字节流的结束虚拟地址；
 - `_binary_obj___user_<prog>_out_size`：伪符号，其符号地址数值等于该用户 ELF 文件的字节长度。
 
-配合 `code/Makefile:89` 的 `--gc-sections` 选项与 `code/Makefile:347-348` 的 `build-%` 规则（传入 `-DTESTSTART=_binary_obj___user_<prog>_out_start`），链接器会保留被 `user_main` 实际引用的用户程序二进制段，再经 `code/Makefile:269-270` 的 `objcopy --strip-all -O binary` 生成裸二进制镜像 `bin/ucore.img`。
+配合 `code/Makefile:95` 的 `--gc-sections` 选项与 `code/Makefile:353-354` 的 `build-%` 规则（传入 `-DTESTSTART=_binary_obj___user_<prog>_out_start`），链接器会保留被 `user_main` 实际引用的用户程序二进制段，再经 `code/Makefile:275-276` 的 `objcopy --strip-all -O binary` 生成裸二进制镜像 `bin/ucore.img`。
 
 #### （2）QEMU 启动期：随内核镜像一次性预先载入物理内存 `0x80200000`
 
-执行 `make qemu`（`code/Makefile:310-316`）或自动化评测 `code/tools/grade.sh:315` 时，QEMU 启动命令包含以下加载参数：
+执行 `make qemu`（`code/Makefile:316-322`）或自动化评测 `code/tools/grade.sh:315` 时，QEMU 启动命令包含以下加载参数：
 
 ```makefile
 -device loader,file=bin/ucore.img,addr=0x80200000
@@ -1522,7 +1749,7 @@ QEMU 的 `loader` 设备会在**客户机上电初始化阶段（早于 OpenSBI 
 
 #### （3）进程执行期：`load_icode` 执行“内存到内存”的解析与段拷贝
 
-当内核线程 `user_main` 调用 `KERNEL_EXECVE` 或 `KERNEL_EXECVE2` 宏（`code/kern/process/proc.c:923-941`、`982-991`）时，只是将已在内存中的 `_binary_obj___user_<prog>_out_start` 指针与长度交给 `kernel_execve()`（`code/kern/process/proc.c:955-976`），经 S 态 `ebreak`（`a7 = 10`）陷入内核并分发至 `do_execve() -> load_icode(binary, size)`（`code/kern/process/proc.c:431-554`）。`load_icode()` 无需发起任何磁盘读取，直接按 `code/libs/elf.h:9-46` 解析内存缓冲区中的 ELF 头和 `ELF_PT_LOAD` 程序段头，登记 VMA 并通过 `pgdir_alloc_page()` **一次性分配映射所有段物理页（不做按需调页）**：每个新页先整页 `memset` 清零，再用 `memcpy` 将代码段和数据段内容**从内核 `.data` 段拷贝到用户虚拟地址空间**（`0x800020` 起），使 `p_memsz > p_filesz` 的 `.bss` 区间自然清零；随后登记 1 MiB 用户栈 VMA `[USTACKTOP - USTACKSIZE, USTACKTOP)` 并预先分配映射栈顶 4 页（`code/kern/process/proc.c:513-525`），最终由 `trapentry.S` 中补齐的 `kernel_execve_ret` 将改写好的 `trapframe` 搬至内核栈顶并经 `__trapret` 执行 `sret` 进入用户态。
+当内核线程 `user_main` 调用 `KERNEL_EXECVE` 或 `KERNEL_EXECVE2` 宏（`code/kern/process/proc.c:1000-1012`、`1060-1068`）时，只是将已在内存中的 `_binary_obj___user_<prog>_out_start` 指针与长度交给 `kernel_execve()`（`code/kern/process/proc.c:1026-1054`），经 S 态 `ebreak`（`a7 = 10`）陷入内核并分发至 `do_execve() -> load_icode(binary, size)`（`code/kern/process/proc.c:441-584`）。`load_icode()` 无需发起任何磁盘读取，直接按 `code/libs/elf.h:9-47` 解析内存缓冲区中的 ELF 头和 `ELF_PT_LOAD` 程序段头，登记 VMA 并通过 `pgdir_alloc_page()` **一次性分配映射所有段物理页（不做按需调页）**：每个新页先整页 `memset` 清零，再用 `memcpy` 将代码段和数据段内容**从内核 `.data` 段拷贝到用户虚拟地址空间**（`0x800020` 起），使 `p_memsz > p_filesz` 的 `.bss` 区间自然清零；随后登记 1 MiB 用户栈 VMA `[USTACKTOP - USTACKSIZE, USTACKTOP)` 并预先分配映射栈顶 4 页（`code/kern/process/proc.c:543-546`），最终由 `trapentry.S` 中补齐的 `kernel_execve_ret` 将改写好的 `trapframe` 搬至内核栈顶并经 `__trapret` 执行 `sret` 进入用户态。
 
 ---
 
@@ -1552,7 +1779,7 @@ QEMU 的 `loader` 设备会在**客户机上电初始化阶段（早于 OpenSBI 
 
 ### 1. 测试设计与评测原理
 
-Lab 5 的自动化评测由 `code/Makefile:370-377`、`code/tools/inject.py`、`code/tools/test_lab5.c` 与 `code/tools/grade.sh` 联合构成，采用“内核白盒断言注入 + 13 组用户态黑盒程序端到端验证”的双重检查机制：
+Lab 5 的自动化评测由 `code/Makefile:376-383`、`code/tools/inject.py`、`code/tools/test_lab5.c` 与 `code/tools/grade.sh` 联合构成，采用“内核白盒断言注入 + 13 组用户态黑盒程序端到端验证”的双重检查机制：
 
 1. **隔离拷贝与内核钩子注入（`code/tools/inject.py:149-168`）**：执行 `make grade` 时，构建脚本先将工作区源码复制到临时目录 `/tmp/lab5_grade`，由 `inject.py` 将 `test_lab5.c` 和 `test_lab5.h` 放入 `kern/test/`，并在不破坏原有逻辑的前提下向 `kern/process/proc.c` 注入三项内核级单元测试：
    - 在 `proc_init()` 末尾注入 `test_lab5_process_create()`：校验 `idleproc`（PID 0）与 `initproc`（PID 1）的状态、父子指针与初始上下文，输出 `[Test Process Create] PASS`；
@@ -1574,9 +1801,9 @@ make qemu
 
 ![Lab 5 日常运行 make qemu 输出](./images/T8-qemu-run.png)
 
-<p align="center">图 8　统一 QEMU 4.1.1 环境下执行 make qemu 的完整运行输出</p>
+<p align="center">图 10　统一 QEMU 4.1.1 环境下执行 make qemu 的完整运行输出</p>
 
-从图 8 可见，在 QEMU 4.1.1（内置 OpenSBI v0.4）与 `riscv64-unknown-elf-gcc 15.1.0` 下，内核依次通过 `default_pmm_manager` 物理页自检、页表自检、SLOB 分配器初始化、VMA/VMM 自检与时钟中断初始化；随后由 `user_main`（PID 2）通过 `kernel_execve` 装载默认用户程序 `exit`，派生子进程 PID 3 并完成父子 `waitpid` 同步与退出（`waitpid 3 ok.`、`exit pass.`），再由 `initproc` 回收全部用户进程并输出 `all user-mode processes have quit.` 与 `init check memory pass.`。末尾 `kern/process/proc.c:808` 处的 `initproc exit.` 属于框架预期行为——`init_main` 正常返回后经 `kernel_thread_entry` 调用 `do_exit`，触发对常驻回收进程 `initproc` 不允许退出的保护性 `panic`。
+从图 10 可见，在 QEMU 4.1.1（内置 OpenSBI v0.4）、`riscv64-unknown-elf-gcc 15.1.0` 与默认开启 COW（`COW=1`）的配置下，内核依次通过 `default_pmm_manager` 物理页自检、页表自检、SLOB 分配器初始化、VMA/VMM 自检与时钟中断初始化；随后由 `user_main`（PID 2）通过 `kernel_execve` 装载默认用户程序 `exit`，派生子进程 PID 3 并完成父子 `waitpid` 同步与退出（`waitpid 3 ok.`、`exit pass.`），再由 `initproc` 回收全部用户进程并输出 `all user-mode processes have quit.` 与 `init check memory pass.`。末尾 `kern/process/proc.c:860` 处的 `initproc exit.` 属于框架预期行为——`init_main` 正常返回后经 `kernel_thread_entry` 调用 `do_exit`，触发对常驻回收进程 `initproc` 不允许退出的保护性 `panic`。
 
 #### （2）自动化评测输出（`make grade`）
 
@@ -1587,9 +1814,9 @@ make grade
 
 ![Lab 5 自动化评测 make grade 130/130 满分输出](./images/T8-make-grade.png)
 
-<p align="center">图 9　统一 QEMU 4.1.1 环境下执行 make grade 的 130/130 满分评测输出</p>
+<p align="center">图 11　统一 QEMU 4.1.1 环境下执行 make grade 的 130/130 满分评测输出</p>
 
-从图 9 可见，`tools/inject.py` 在隔离目录 `/tmp/lab5_grade` 中完成三项内核单元测试注入后，全部 13 组用户态测例（异常保护类 `badsegment`、`divzero`、`softint`、`faultread`、`faultreadkernel`、`badarg`；装载与内存页表类 `hello`、`testbss`、`pgdir`；进程复制、抢占与回收闭环类 `yield`、`exit`、`spin`、`forktest`）的 `check result`（7 分）与 `check output`（3 分）均全部返回 `OK`，总分 **`130/130`**，且编译全程零警告零错误。
+从图 11 可见，在默认开启 COW（`COW=1`）的最终代码下，`tools/inject.py` 在隔离目录 `/tmp/lab5_grade` 中完成三项内核单元测试注入后，全部 13 组用户态测例（异常保护类 `badsegment`、`divzero`、`softint`、`faultread`、`faultreadkernel`、`badarg`；装载与内存页表类 `hello`、`testbss`、`pgdir`；进程复制、抢占与回收闭环类 `yield`、`exit`、`spin`、`forktest`）的 `check result`（7 分）与 `check output`（3 分）均全部返回 `OK`，总分 **`130/130`**，且编译全程零警告零错误。
 
 
 
@@ -1602,10 +1829,10 @@ make grade
 | **本实验核心知识点** | **操作系统原理中的含义** | **Lab 5 的对应实现、关系与工程差异** |
 | :--- | :--- | :--- |
 | **特权级隔离与双栈切换** | CPU 区分内核态与用户态以保护系统资源；每个用户进程同时拥有用户栈与内核栈，陷入内核时必须切换至受保护的内核栈，防止恶意或损坏的用户栈破坏内核执行流。 | **关系一致，依托 RISC-V CSR 落地**：U 态运行受 `PTE_U` 与特权指令检查约束；`trapentry.S` 利用 `sscratch` 寄存器作为“来自 U 态则存内核栈顶、处于 S 态则为 0”的判别与中转枢纽，在 `SAVE_ALL` 与 `RESTORE_ALL` 中完成双栈原子切换。**差异**：原理常抽象为硬件自动压入 TSS/内核栈（如 x86），而 RISC-V 硬件不自动换栈，完全由内核入口汇编显式利用 `csrrw` 配合 `sstatus.SPP` 实现。 |
-| **系统调用陷入与安全边界校验** | 系统调用是用户程序请求受保护内核服务的唯一受控入口，内核必须校验调用号与用户态传入指针的合法性，隔离用户错误防止越权读写内核空间。 | **三层转发结构完全对应**：用户库 `user/libs/syscall.c` 将编号与参数装入 `a0`-`a5` 执行 `ecall`；`exception_handler()` 先推进 `tf->epc += 4` 后经 `syscall()` 对稀疏表 `syscalls[]` 执行范围及非空检查（非法编号返回 `-E_INVAL` 而非 `panic`）并调用 `sys_*`，在 `do_execve`/`do_wait` 内通过 `user_mem_check()` 校验用户缓冲区是否落在合法 `vma_struct` 区间内，`sys_pgdir()` 还以只读递归遍历（`print_pgdir_level()`）输出实际 Sv39 叶子与大页映射。**差异**：仅实现了 9 个核心教学系统调用且开启了 `SSTATUS_SUM` 允许内核在校验后直接访问用户内存，未采用工业内核更严格的动态开关窗口。 |
+| **系统调用陷入与安全边界校验** | 系统调用是用户程序请求受保护内核服务的唯一受控入口，内核必须校验调用号与用户态传入指针的合法性，隔离用户错误防止越权读写内核空间。 | **三层转发结构完全对应**：用户库 `user/libs/syscall.c` 将编号与参数装入 `a0`-`a5` 执行 `ecall`；`exception_handler()` 先推进 `tf->epc += 4` 后经 `syscall()` 对稀疏表 `syscalls[]` 执行范围及非空检查（非法编号返回 `-E_INVAL` 而非 `panic`）并调用 `sys_*`，在 `do_execve`/`do_wait` 内通过 `user_mem_check()` 校验用户缓冲区是否落在合法 `vma_struct` 区间内，`sys_pgdir()` 还以只读递归遍历（`print_pgdir_level()`）输出实际 Sv39 叶子与大页映射。**差异**：基础框架实现了 9 个核心教学系统调用（Challenge 1 另增 `SYS_cowctl = 32` 用于观察页表项与模拟 Dirty COW 强制写，共 10 个），且开启了 `SSTATUS_SUM` 允许内核在校验后直接访问用户内存，未采用工业内核更严格的动态开关窗口。 |
 | **可执行程序加载与首次进入用户态** | `exec` 系统调用解析可执行文件格式，销毁旧地址空间并建立新代码段、数据段、BSS 段与用户栈，重置寄存器上下文后从新程序入口在用户态执行。 | **核心语义对应，启动路径特殊定制**：`do_execve()` 回收旧 `mm` 后由 `load_icode()` 解析内存 ELF（`ELF_PT_LOAD`），一次性分配映射全部段物理页与用户栈顶 4 页（无按需调页），建立新页表并填写 `trapframe`（`SPP=0`、`SIE=0`、`SPIE=1`、`epc=e_entry`）。**差异**：首个用户进程由内核线程 `user_main` 经 `kernel_execve()` 在 S 态以 4 字节 `ebreak`（`a7=10`）人为制造 trap，再由本组在 `trapentry.S` 补齐的 `kernel_execve_ret` 将 `trapframe` 搬移至内核栈顶并跳入 `__trapret` 借 `sret`“伪造异常返回”进入 U 态；且 ELF 来自编译期嵌入内核 `.data` 段的内存缓冲区，而非从磁盘按需分页加载。 |
 | **用户虚拟地址空间组织（VMA 与独立页表）** | 每个用户进程拥有独立的虚拟地址空间视图，OS 用逻辑段结构（VMA）记录合法虚拟区间属性，并用进程私有页表完成虚实地址转换与进程间内存隔离。 | **双层结构一一对应**：`proc_struct` 通过 `mm_struct` 串接按地址有序且互不重叠的 `vma_struct` 链表，并由 `setup_pgdir()` 分配进程独立根页表、`proc_run()` 切换 `satp` 并刷新 TLB。**差异**：每个用户页目录均直接拷贝 `boot_pgdir_va` 的高半区 1 GiB 大页项以共享内核映射；`load_icode()` 一次性映射全部加载段页与用户栈顶 4 页（虽然栈 VMA 登记了 1 MiB，但基础框架没有按需调页，栈若超 4 页或访问未映射区会直接触发 `kill_user_on_fault` 终止进程）。 |
-| **进程复制（`fork`）与写时复制（COW）** | `fork` 以父进程为模板创建独立子进程，逻辑上继承父进程完整的地址空间与执行进度，通过返回值区分父子流向；现代 OS 普遍采用 COW 推迟物理页拷贝。 | **基础与进阶双轨体现**：模块三通过 `do_fork() -> copy_mm() -> dup_mmap() -> copy_range()` 深拷贝全部 VMA 与物理页，并通过 `copy_thread()` 置子进程 `tf->gpr.a0 = 0`；Challenge 1 进一步将共享页标为只读、利用引用计数与写缺页异常按需分配新页，完整还原了原理中的 COW 状态机及 Dirty COW 竞态防护。 |
+| **进程复制（`fork`）与写时复制（COW）** | `fork` 以父进程为模板创建独立子进程，逻辑上继承父进程完整的地址空间与执行进度，通过返回值区分父子流向；现代 OS 普遍采用 COW 推迟物理页拷贝。 | **基础与进阶双轨体现**：模块三通过 `do_fork() -> copy_mm() -> dup_mmap() -> copy_range()` 逐页深拷贝全部 VMA 与物理页（`make COW=0` 可切回），并通过 `copy_thread()` 置子进程 `tf->gpr.a0 = 0`；Challenge 1（默认 `COW ?= 1`）进一步在 `copy_range(share = 1)` 中利用 Sv39 RSW 位 `PTE_COW` 与既有物理页引用计数 `page_ref` 实现只读共享，由 `exception_handler()` 统一捕获 U/S 态 `CAUSE_STORE_PAGE_FAULT` 交 `do_pgfault() -> cow_copy_page()` 按需复制或独占复用并重执行写指令，同时借助 `SYS_cowctl` 与确定性竞争注入完整还原了 COW 状态机及 Dirty COW（CVE-2016-5195）漏洞与 `FOLL_COW` + `PTE_D` 修复。 |
 | **进程退出、僵尸回收与孤儿进程托孤** | 进程终止时先释放用户态资源并转为僵尸态保留退出码，待父进程 `wait` 读取状态后再彻底回收 PCB；若父进程先退出，须将子进程过继给 `init` 进程统一收养回收。 | **状态机高度吻合**：`do_exit()` 先切回内核页表并在 `mm_count_dec == 0` 时释放 `mm`，随后在统一关中断临界区内先置 `PROC_ZOMBIE`、`exit_code` 与 `PF_EXITING`、唤醒等待 `WT_CHILD` 的父进程，再通过 `cptr`/`optr`/`yptr` 将子进程全部过继给 `initproc`（PID 1）并按需唤醒处于 `WT_CHILD` 的 `initproc`；父进程在 `do_wait()` 中释放子进程内核栈与 `proc_struct`。**差异**：等待同步仅通过单个 `proc->wait_state` 字段与直接 `wakeup_proc(parent)` 实现，未引入通用等待队列或 `SIGCHLD` 异步信号通知。 |
 | **时间片抢占调度与异步终止控制** | 分时系统通过硬件时钟中断统计时间片，到期后在返回用户态前触发抢占式重调度以防止计算密集型进程独占 CPU；同时支持向目标进程发送终止控制信号。 | **抢占时机与原理一致**：`interrupt_handler()` 每 `TICK_NUM` 次时钟中断及 `do_yield()` 均将 `current->need_resched` 置 `1`；`do_kill()` 校验非 `idleproc`/`initproc` 与重复退出状态后为目标置位 `PF_EXITING` 并唤醒 `WT_INTERRUPTED` 睡眠进程；`do_wait()` 醒来后及 `trap()` 返回用户态前统一检查这两个标志并执行 `do_exit(-E_KILLED)` 或 `schedule()`。**差异**：仅在返回 U 态边界支持抢占（内核态不可抢占），且采用固定轮转扫描而非动态优先级时间片。 |
 
@@ -1643,4 +1870,4 @@ Lab 5 框架自带的 `kern/syscall/syscall.c` 与 `make grade` 注入的 `test_
 
 ### 4. 前后端解耦先行剖析静态链路，随代码合入滚动校准
 
-针对分析与公共文档任务（T7 整体逻辑与原理对照、T8 Challenge 2 与公共章节），团队在 T0 完成后即先行完成静态构建/预加载机理剖析、评测计分模型拆解与全生命周期流程图绘制；待 T1-T3 与 T4 依次合入后，分两轮对照最终提交逐行校准 `Makefile`/`proc.c` 行号以及 `kernel_execve_ret`、栈顶 4 页预映射、`do_exit`/`do_kill` 临界区顺序与 `sys_pgdir` 只读遍历等实现细节，并在统一 QEMU 4.1.1 下完成 `make qemu` 与 `make grade`（130/130）实测验证与截图收口，显著压缩了集成尾期风险。
+针对分析与公共文档任务（T7 整体逻辑与原理对照、T8 Challenge 2 与公共章节），团队在 T0 完成后即先行完成静态构建/预加载机理剖析、评测计分模型拆解与全生命周期流程图绘制；随后在 T1-T3、T4 与 T5（COW）依次合入后，分三轮对照最新提交逐行校准 `Makefile`/`proc.c`/`elf.h` 行号以及 `kernel_execve_ret`、栈顶 4 页预映射、`do_exit`/`do_kill` 临界区顺序、`sys_pgdir` 只读遍历与默认 COW 写缺页路径等实现细节，并在统一 QEMU 4.1.1 下完成 `make qemu` 与 `make grade`（130/130）实测验证与截图收口，显著压缩了集成尾期风险。

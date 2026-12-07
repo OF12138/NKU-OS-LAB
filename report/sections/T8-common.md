@@ -73,7 +73,7 @@ make qemu
 
 <p align="center">图 T8-1　统一 QEMU 4.1.1 环境下执行 make qemu 的完整运行输出</p>
 
-从图 T8-1 可见，在 QEMU 4.1.1（内置 OpenSBI v0.4）、`riscv64-unknown-elf-gcc 15.1.0` 与默认开启 COW（`COW=1`）的配置下，内核依次通过 `default_pmm_manager` 物理页自检、页表自检、SLOB 分配器初始化、VMA/VMM 自检与时钟中断初始化；随后由 `user_main`（PID 2）通过 `kernel_execve` 装载默认用户程序 `exit`，派生子进程 PID 3 并完成父子 `waitpid` 同步与退出（`waitpid 3 ok.`、`exit pass.`），再由 `initproc` 回收全部用户进程并输出 `all user-mode processes have quit.` 与 `init check memory pass.`。末尾 `kern/process/proc.c:870` 处的 `initproc exit.` 属于框架预期行为——`init_main` 正常返回后经 `kernel_thread_entry` 调用 `do_exit`，触发对常驻回收进程 `initproc` 不允许退出的保护性 `panic`。
+从图 T8-1 可见，在 QEMU 4.1.1（内置 OpenSBI v0.4）、`riscv64-unknown-elf-gcc 15.1.0` 与默认开启 COW（`COW=1`）的配置下，内核依次通过 `default_pmm_manager` 物理页自检、页表自检、SLOB 分配器初始化、VMA/VMM 自检与时钟中断初始化；随后由 `user_main`（PID 2）通过 `kernel_execve` 装载默认用户程序 `exit`，派生子进程 PID 3 并完成父子 `waitpid` 同步与退出（`waitpid 3 ok.`、`exit pass.`），再由 `initproc` 回收全部用户进程并输出 `all user-mode processes have quit.` 与 `init check memory pass.`。末尾 `kern/process/proc.c:860` 处的 `initproc exit.` 属于框架预期行为——`init_main` 正常返回后经 `kernel_thread_entry` 调用 `do_exit`，触发对常驻回收进程 `initproc` 不允许退出的保护性 `panic`。
 
 #### （2）自动化评测输出（`make grade`）
 

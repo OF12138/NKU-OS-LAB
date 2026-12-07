@@ -80,9 +80,8 @@ p/x env->sepc
 p/x env->pc
 ```
 
-![ECALL 异常处理与 U 态进入 S 态](../images/T6-priv-change.png)
-
-图：右侧 ucore 停在 `0x8000a0` 的 `ecall`，中间 QEMU 将模拟 CPU 的特权级由 `0` 切换为 `1`。
+<p align="center"><img src="../images/T6-priv-change.png" width="95%"></p>
+<p align="center">图 6-1　ecall 的处理：右侧 ucore 停在 0x8000a0 的 ecall，中间 QEMU 把模拟 CPU 的特权级由 0（U）切换为 1（S）</p>
 
 截图中直接观测到的状态变化汇总如下：
 
@@ -160,9 +159,8 @@ x/i $pc
 x/7i $pc
 ```
 
-![SRET 状态恢复与返回用户程序](../images/T6-sret.png)
-
-图：中间 QEMU 已将特权级恢复为 U 态并计算出返回地址；右侧 ucore 经 `sret` 回到用户库的下一条指令。
+<p align="center"><img src="../images/T6-sret.png" width="95%"></p>
+<p align="center">图 6-2　sret 的处理：中间 QEMU 已把特权级恢复为 U 态并算出返回地址，右侧 ucore 经 sret 回到用户库的下一条指令</p>
 
 关键观测结果汇总如下：
 
