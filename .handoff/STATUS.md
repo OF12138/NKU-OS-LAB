@@ -15,10 +15,10 @@
 | T6 | 分支任务：双 gdb 观察 ecall 与 sret | lyp | 12-05 | 完成 | report/sections/T6-*, report/images/T6-* |
 | T7 | 整体逻辑分析；知识点与 OS 原理对应 | nagilix | 12-05 | 完成 | report/sections/T7-* |
 | T8 | 公共章节；Challenge 2：用户程序何时加载 | nagilix | 12-05 | 完成 | report/sections/T8-*, report/images/T8-* |
-| T9 | 集成：report.md、prompt.md、最终 make grade | openfar | 12-06 | 进行中 | report/report.md, report/prompt.md |
+| T9 | 集成：report.md、prompt.md、最终 make grade | openfar | 12-06 | 完成 | report/report.md, report/prompt.md |
 
 ## 集成状态
-- make qemu ✅   make grade ✅（130/130）   report.md 已合并 ✅（T6 占位待补）   prompt.md 已合并 ✅（T6 无提示词）
+- make qemu ✅   make grade ✅（130/130）   report.md 已合并 ✅   prompt.md 已合并 ✅
 
 ## 全组须知
 - 代码（12-03）：T1～T4 已全部提交，lab5 分支 make 零警告、make grade 130/130（openfar 复核）；`sys_pgdir` 输出真实页表。T5（12-03）：COW 默认开启（`make COW=0` 关闭），fork 后可写页只读共享、写缺页时复制；新增系统调用 `SYS_cowctl = 32` 和用户程序 cowtest、dirtycow，`make grade` 仍 130/130。
