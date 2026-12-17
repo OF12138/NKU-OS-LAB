@@ -141,12 +141,14 @@ void interrupt_handler(struct trapframe *tf)
             // 累加时钟中断次数
             ticks++;
 
-            // 【lab5 修改】lab3 在这里每 100 次打印一次、打印 10 次后 sbi_shutdown 关机。
-            // lab5 有了用户进程，时钟中断改为调度的时间片：每 TICK_NUM 次让当前进程让出 CPU（置 need_resched，
-            // trap() 返回用户态前会调用 schedule）。否则 spin 这类死循环的用户进程会一直占着 CPU，
-            // 并且 10 秒后关机会打断较长的用户程序。print_ticks 在 DEBUG_GRADE 下会直接 panic 结束评测，所以也不再调用。
-            if (ticks % TICK_NUM == 0 && current != NULL) {
-                current->need_resched = 1;
+            //lab6 function1-2 2411264
+            // 【lab6 修改】lab5 在这里每 TICK_NUM 次时钟中断直接置 current->need_resched，相当于把“时间片 = 100 个 tick”写死在中断处理里。
+            // lab6 把每一次时钟节拍都交给调度框架：sched_class_proc_tick 对普通进程调用当前调度类的 proc_tick
+            // （RR/Stride 在里面扣减 time_slice，扣完置 need_resched），对 idleproc 直接置 need_resched。
+            // 中断处理函数本身不关心是哪种调度算法；真正的切换仍在 trap() 返回用户态前（或 cpu_idle 中）调用 schedule()。
+            // current 为 NULL 说明 proc_init 还没完成，没有可以计时的进程，只维护 ticks。
+            if (current != NULL) {
+                sched_class_proc_tick(current);
             }
             break;
         case IRQ_H_TIMER:

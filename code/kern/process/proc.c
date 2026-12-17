@@ -74,6 +74,16 @@ static struct proc_struct *alloc_proc(void)
         proc->exit_code = 0;  // 退出码，do_exit 写入、do_wait 交给父进程
         proc->wait_state = 0; // 不在等待任何事件（do_wait 睡眠时设为 WT_CHILD）
         proc->cptr = proc->yptr = proc->optr = NULL; // 还没有子进程和兄弟进程，由 set_links 建立
+
+        //lab6 function1-1 2411264
+        // 【lab6 新增】调度器使用的字段。这里只把它们设成“还不在任何运行队列里”的确定状态，
+        // 不入队：进程要等 do_fork 末尾的 wakeup_proc 变成 RUNNABLE 时，才由调度类放进运行队列。
+        proc->rq = NULL;                  // 还不属于任何运行队列，入队时由调度类设置
+        list_init(&(proc->run_link));     // RR 等链表类调度器的队列节点：自指表示不在队列中（RR_enqueue 靠 list_empty 检查重复入队）
+        proc->time_slice = 0;             // 剩余时间片；0 表示还没分配，入队时由调度类补成 max_time_slice
+        skew_heap_init(&(proc->lab6_run_pool)); // Stride 用的斜堆节点：parent/left/right 全部置空，不能留 kmalloc 的旧指针
+        proc->lab6_stride = 0;            // 初始 stride 为 0：新进程和已有进程从同一起点竞争（stride 越小越先运行）
+        proc->lab6_priority = 0;          // 0 表示“没有设置过优先级”；Stride 计算步长时按 1 处理（与 lab6_set_priority 把 0 当 1 一致）
     }
     return proc;
 }
