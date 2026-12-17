@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <assert.h>
 #include <unistd.h>
+#include <clock.h> // 【lab6 T5】ticks：记录调度统计的时间戳
 
 // the process set's list
 list_entry_t proc_list; //所有进程控制块的双向线性列表，proc_struct中的成员变量list_link将链接入这个链表中。
@@ -84,6 +85,15 @@ static struct proc_struct *alloc_proc(void)
         skew_heap_init(&(proc->lab6_run_pool)); // Stride 用的斜堆节点：parent/left/right 全部置空，不能留 kmalloc 的旧指针
         proc->lab6_stride = 0;            // 初始 stride 为 0：新进程和已有进程从同一起点竞争（stride 越小越先运行）
         proc->lab6_priority = 0;          // 0 表示“没有设置过优先级”；Stride 计算步长时按 1 处理（与 lab6_set_priority 把 0 当 1 一致）
+
+        // 【lab6 T5 Challenge 1】其他调度算法与调度统计用的字段
+        proc->sched_burst = 0;   // 预计运行时间未知（do_fork 里会从父进程继承）
+        proc->sched_cpu = 0;
+        proc->sched_arrive = 0;
+        proc->sched_first = -1;  // 还没被调度过
+        proc->sched_level = 0;   // MLFQ：新进程从最高级开始
+        proc->sched_delay = 0;   // 它自己 fork 的子进程默认立即到达
+        proc->sched_wake = 0;
     }
     return proc;
 }
@@ -818,8 +828,25 @@ int do_fork(uint32_t clone_flags, uintptr_t stack, struct trapframe *tf)
     }
     local_intr_restore(intr_flag);
 
+    // 【lab6 T5 Challenge 1】子进程继承父进程声明的预计运行时间（SJF/SRTF 用，父进程在 fork 前用 lab6_set_burst 设置）
+    // 和优先级（与 Linux 子进程继承 nice 值相同）：优先级在到达时就确定，PRIO 等算法第一次选择时才能用上
+    proc->sched_burst = current->sched_burst;
+    proc->lab6_priority = current->lab6_priority;
+
     // 6. 资源都就绪后才设为 RUNNABLE，调度器才可能选中它
-    wakeup_proc(proc);
+    // 【lab6 T5 Challenge 1】父进程设置了延迟到达（lab6_set_delay）时，子进程先进入定时睡眠，
+    // 到 sched_wake 时刻由时钟中断唤醒，唤醒的时刻才是它的到达时刻；否则现在就到达
+    if (current->sched_delay > 0)
+    {
+        proc->sched_wake = ticks + current->sched_delay;
+        proc->wait_state = WT_TIMER;
+        proc->state = PROC_SLEEPING;
+    }
+    else
+    {
+        proc->sched_arrive = ticks; // 到达时刻：用于计算周转、等待和响应时间
+        wakeup_proc(proc);
+    }
 
     // 7. 父进程得到子 pid（子进程则在 copy_thread 里被设成返回 0）
     ret = proc->pid;
@@ -900,6 +927,7 @@ int do_exit(int error_code)
         current->state = PROC_ZOMBIE;
         current->exit_code = error_code;
         current->flags |= PF_EXITING;
+        sched_stat_record(current); // 【lab6 T5 Challenge 1】把本进程的调度统计存入内核的完成记录表，供 lab6_sched_stat 查询
 
         // 通知父进程：如果它正睡在 do_wait 里等孩子（wait_state == WT_CHILD），就唤醒它去回收我
         // （父进程没在等就什么也不做，它以后调用 do_wait 时会直接看到我这个僵尸）
@@ -1028,6 +1056,20 @@ void lab6_set_priority(uint32_t priority)
         current->lab6_priority = 1;
     else
         current->lab6_priority = priority;
+}
+
+// 【lab6 T5 Challenge 1】lab6_set_burst - 声明当前进程（以及之后 fork 出的子进程）的预计运行时间，单位 tick。
+// SJF/SRTF 按它排序；它只是提示，调度器不会因为进程超出声明而杀掉它。0 表示未知。
+void lab6_set_burst(uint32_t burst)
+{
+    current->sched_burst = burst;
+}
+
+// 【lab6 T5 Challenge 1】lab6_set_delay - 之后 fork 的子进程延迟 delay 个 tick 才到达，用来构造“作业先后到达”的测试负载。
+// 只影响子进程，调用者自己照常运行。0 表示立即到达。
+void lab6_set_delay(uint32_t delay)
+{
+    current->sched_delay = delay;
 }
 
 

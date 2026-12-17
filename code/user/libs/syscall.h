@@ -13,5 +13,9 @@ int sys_gettime(void);
 /* For lab6 only */
 void sys_lab6_set_priority(uint64_t priority);
 int sys_cowctl(int64_t cmd, uintptr_t addr, uintptr_t arg, uint32_t flags);
+/* 【lab6 T5 Challenge 1】 */
+int sys_lab6_set_burst(uint64_t burst);
+int sys_lab6_set_delay(uint64_t delay);
+int sys_lab6_sched_stat(int64_t pid, uintptr_t out);
 
 #endif /* !__USER_LIBS_SYSCALL_H__ */

@@ -46,3 +46,19 @@ lab6_setpriority(uint32_t priority)
 {
     sys_lab6_set_priority(priority);
 }
+
+// 【lab6 T5 Challenge 1】
+void
+lab6_set_burst(uint32_t burst) {
+    sys_lab6_set_burst(burst);
+}
+
+int
+lab6_sched_stat(int pid, struct sched_stat *st) {
+    return sys_lab6_sched_stat(pid, (uintptr_t)st);
+}
+
+void
+lab6_set_delay(uint32_t delay) {
+    sys_lab6_set_delay(delay);
+}

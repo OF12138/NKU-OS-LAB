@@ -5,6 +5,8 @@
 #include <stdio.h>
 #include <assert.h>
 #include <default_sched.h>
+#include <clock.h>      // 【lab6 T5】ticks
+#include <schedstat.h>  // 【lab6 T5】struct sched_stat
 
 // the list of timer
 static list_entry_t timer_list;
@@ -34,10 +36,32 @@ sched_class_pick_next(void)
     return sched_class->pick_next(rq);
 }
 
+/*
+【lab6 T5 Challenge 1】sched_timer_wakeup - 每个时钟节拍检查“延迟到达”的进程（do_fork 中进入 WT_TIMER 睡眠），
+到点的唤醒并记下到达时刻。只用于构造先后到达的测试负载；遍历 proc_list 是 O(n)，进程很少，开销可以忽略。
+在时钟中断中调用，此时已经关中断。
+*/
+static void
+sched_timer_wakeup(void)
+{
+    list_entry_t *le = &proc_list;
+    while ((le = list_next(le)) != &proc_list)
+    {
+        struct proc_struct *p = le2proc(le, list_link);
+        if (p->state == PROC_SLEEPING && p->wait_state == WT_TIMER && (int32_t)(ticks - p->sched_wake) >= 0)
+        {
+            p->sched_arrive = ticks;
+            wakeup_proc(p);
+        }
+    }
+}
+
 void sched_class_proc_tick(struct proc_struct *proc)
 {
+    sched_timer_wakeup(); // 【lab6 T5】先让到点的进程到达，本节拍的调度判断就能看到它们（例如 SRTF 抢占）
     if (proc != idleproc)
     {
+        proc->sched_cpu++; // 【lab6 T5 Challenge 1】这个节拍记在当前进程名下：统计实际占用的 CPU 时间
         sched_class->proc_tick(rq, proc);
     }
     else
@@ -129,6 +153,10 @@ void schedule(void)
             next = idleproc; // 没有可运行的进程：运行 idleproc
         }
         next->runs++; // 统计这个进程被调度运行的次数
+        if (next->sched_first < 0)
+        {
+            next->sched_first = (int32_t)ticks; // 【lab6 T5 Challenge 1】第一次被调度的时刻，用来算响应时间
+        }
         if (next != current)
         {
             proc_run(next); // 切换到 next；等到 current 再次被调度时，才会从这里返回
@@ -138,3 +166,50 @@ void schedule(void)
     local_intr_restore(intr_flag); // 恢复调用 schedule 之前的中断状态
 }
 
+
+/*
+【lab6 T5 Challenge 1】调度统计：进程退出时 do_exit 调用 sched_stat_record 把它的统计存进一张小表，
+父进程 wait 回收子进程之后仍能用 lab6_sched_stat(pid) 查到（PCB 已被释放，所以必须另存）。
+表按环形覆盖最旧的记录，只用于测试程序统计指标，不影响调度本身。
+*/
+#define SCHED_STAT_MAX 32
+static struct sched_stat stat_table[SCHED_STAT_MAX];
+static int stat_next;
+
+static void fill_stat(struct proc_struct *proc, struct sched_stat *s, uint32_t finish)
+{
+    s->pid = proc->pid;
+    s->burst = proc->sched_burst;
+    s->priority = proc->lab6_priority;
+    s->arrive = proc->sched_arrive;
+    s->first = proc->sched_first;
+    s->finish = finish;
+    s->cpu = proc->sched_cpu;
+    s->runs = proc->runs;
+}
+
+void sched_stat_record(struct proc_struct *proc)
+{
+    fill_stat(proc, &stat_table[stat_next], (uint32_t)ticks);
+    stat_next = (stat_next + 1) % SCHED_STAT_MAX;
+}
+
+// sched_stat_query - pid 为 0：当前进程的实时统计（finish 为 0）；否则：查最近一次退出的 pid 号进程的记录。找不到返回 -1。
+int sched_stat_query(int pid, struct sched_stat *out)
+{
+    if (pid == 0)
+    {
+        fill_stat(current, out, 0);
+        return 0;
+    }
+    for (int k = 1; k <= SCHED_STAT_MAX; k++) // 从最新的记录往回找：pid 会被复用，要取最近的那一条
+    {
+        int i = (stat_next - k + SCHED_STAT_MAX) % SCHED_STAT_MAX;
+        if (stat_table[i].pid == pid && stat_table[i].finish != 0)
+        {
+            *out = stat_table[i];
+            return 0;
+        }
+    }
+    return -1;
+}

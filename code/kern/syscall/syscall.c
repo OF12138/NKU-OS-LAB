@@ -8,6 +8,9 @@
 #include <clock.h>
 #include <error.h>
 #include <cow.h>
+#include <sched.h>
+#include <vmm.h>
+#include <schedstat.h> // 【lab6 T5】调度统计
 
 //lab5 请补充你在lab5中的代码
 /*
@@ -143,7 +146,32 @@ static int sys_lab6_set_priority(uint64_t arg[]){
     lab6_set_priority(priority);
     return 0;
 }
-static int (*syscalls[])(uint64_t arg[]) = {
+// 【lab6 T5 Challenge 1】sys_lab6_set_burst(burst)：声明当前进程（及之后 fork 的子进程）的预计运行时间，单位 tick
+static int sys_lab6_set_burst(uint64_t arg[])
+{
+    lab6_set_burst((uint32_t)arg[0]);
+    return 0;
+}
+// 【lab6 T5 Challenge 1】sys_lab6_set_delay(delay)：之后 fork 的子进程延迟 delay 个 tick 才到达
+static int sys_lab6_set_delay(uint64_t arg[])
+{
+    lab6_set_delay((uint32_t)arg[0]);
+    return 0;
+}
+// 【lab6 T5 Challenge 1】sys_lab6_sched_stat(pid, out)：查询调度统计（pid 为 0 查自己），结果写到用户缓冲区 out
+static int sys_lab6_sched_stat(uint64_t arg[])
+{
+    struct sched_stat st;
+    if (sched_stat_query((int)arg[0], &st) != 0)
+    {
+        return -E_INVAL;
+    }
+    if (!copy_to_user(current->mm, (void *)arg[1], &st, sizeof(st))) // 用户指针先检查可写再复制
+    {
+        return -E_INVAL;
+    }
+    return 0;
+}static int (*syscalls[])(uint64_t arg[]) = {
     [SYS_exit]              sys_exit,
     [SYS_fork]              sys_fork,
     [SYS_wait]              sys_wait,
@@ -155,6 +183,9 @@ static int (*syscalls[])(uint64_t arg[]) = {
     [SYS_pgdir]             sys_pgdir,
     [SYS_gettime]           sys_gettime,
     [SYS_lab6_set_priority]  sys_lab6_set_priority,
+    [SYS_lab6_set_delay]     sys_lab6_set_delay,
+    [SYS_lab6_set_burst]     sys_lab6_set_burst,
+    [SYS_lab6_sched_stat]    sys_lab6_sched_stat,
     [SYS_cowctl]            sys_cowctl,
 };
 

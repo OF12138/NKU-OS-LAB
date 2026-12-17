@@ -50,4 +50,9 @@ void sched_init(void);
 void wakeup_proc(struct proc_struct *proc);
 void schedule(void);
 void sched_class_proc_tick(struct proc_struct *proc);
+
+// 【lab6 T5 Challenge 1】调度统计（struct sched_stat 见 libs/schedstat.h）
+struct sched_stat;
+void sched_stat_record(struct proc_struct *proc);           // do_exit 时把进程的统计存入完成记录表
+int sched_stat_query(int pid, struct sched_stat *out);       // pid 为 0 查当前进程，否则查已退出进程的记录
 #endif /* !__KERN_SCHEDULE_SCHED_H__ */

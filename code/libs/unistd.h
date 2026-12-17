@@ -30,6 +30,9 @@
 #define SYS_cowctl          32  // 【T5 Challenge 1】COW 观察与 Dirty COW 模拟，见 libs/cowctl.h
 /*only for lab6*/
 #define SYS_lab6_set_priority 255
+#define SYS_lab6_set_delay    252  // 【lab6 T5 Challenge 1】之后 fork 的子进程延迟到达
+#define SYS_lab6_set_burst    253  // 【lab6 T5 Challenge 1】声明预计运行时间，见 libs/schedstat.h
+#define SYS_lab6_sched_stat   254  // 【lab6 T5 Challenge 1】查询调度统计
 
 /* SYS_fork flags */
 #define CLONE_VM 0x00000100     // set if VM shared between processes

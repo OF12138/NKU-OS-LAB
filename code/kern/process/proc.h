@@ -81,6 +81,14 @@ struct proc_struct
     skew_heap_entry_t lab6_run_pool;        // For lab6 only: the entry in the run pool
     uint32_t lab6_stride;                   // For lab6 only: the current stride of the process
     uint32_t lab6_priority;                 // For lab6 only: the priority of process, set by lab6_set_priority(uint32_t)
+    // 【lab6 T5 Challenge 1】其他基本调度算法与调度统计用的字段，含义见 libs/schedstat.h
+    uint32_t sched_burst;                   // 预计运行时间（tick），SJF/SRTF 按它排序；0 表示未知。fork 时子进程继承父进程的值
+    uint32_t sched_cpu;                     // 已经占用 CPU 的 tick 数（sched_class_proc_tick 累加）
+    uint32_t sched_arrive;                  // 到达（变为可运行）的时刻
+    int32_t sched_first;                    // 第一次被调度的时刻，-1 表示还没运行过
+    uint32_t sched_level;                   // MLFQ 中所在的队列级别，0 最高
+    uint32_t sched_delay;                   // 本进程之后 fork 的子进程“延迟多少 tick 到达”（lab6_set_delay 设置，只影响子进程）
+    uint32_t sched_wake;                    // 延迟到达的子进程在哪个 tick 被唤醒（wait_state == WT_TIMER 时有效）
     // ![image](../../../.vscode/image-comment/Screenshot-2026-12-03-162824.png)
 };
 
@@ -118,6 +126,8 @@ struct proc_struct
 
 #define WT_CHILD (0x00000001 | WT_INTERRUPTED)
 #define WT_INTERRUPTED 0x80000000 // the wait state could be interrupted
+// 【lab6 T5 Challenge 1】延迟到达：子进程创建后先睡到 sched_wake 时刻，由时钟中断唤醒（见 sched.c 的 sched_timer_wakeup）
+#define WT_TIMER (0x00000002 | WT_INTERRUPTED)
 
 // ![image](../../../.vscode/image-comment/Screenshot-2026-11-19-114040.png)
 
@@ -136,6 +146,10 @@ void cpu_idle(void) __attribute__((noreturn));
 
 // For lab6, set the process's priority (bigger value will get more CPU time)
 void lab6_set_priority(uint32_t priority);
+// 【lab6 T5 Challenge 1】声明预计运行时间（tick），fork 时子进程继承
+void lab6_set_burst(uint32_t burst);
+// 【lab6 T5 Challenge 1】之后 fork 的子进程延迟 delay 个 tick 才到达（变为可运行）
+void lab6_set_delay(uint32_t delay);
 
 struct proc_struct *find_proc(int pid);
 int do_fork(uint32_t clone_flags, uintptr_t stack, struct trapframe *tf);

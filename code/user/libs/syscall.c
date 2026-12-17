@@ -61,3 +61,19 @@ sys_lab6_set_priority(uint64_t priority)
 {
     syscall(SYS_lab6_set_priority, priority);
 }
+
+// 【lab6 T5 Challenge 1】
+int
+sys_lab6_set_burst(uint64_t burst) {
+    return syscall(SYS_lab6_set_burst, burst);
+}
+
+int
+sys_lab6_sched_stat(int64_t pid, uintptr_t out) {
+    return syscall(SYS_lab6_sched_stat, pid, out);
+}
+
+int
+sys_lab6_set_delay(uint64_t delay) {
+    return syscall(SYS_lab6_set_delay, delay);
+}
