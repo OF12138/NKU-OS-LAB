@@ -187,10 +187,19 @@ void lab6_setpriority(uint32_t priority);
 void lab6_set_burst(uint32_t burst);   // 之后 fork 的子进程的预计运行时间（tick），子进程继承
 void lab6_set_delay(uint32_t delay);   // 之后 fork 的子进程延迟 delay 个 tick 才到达；0 表示立即到达
 int lab6_sched_stat(int pid, struct sched_stat *st);   // pid 为 0 查自己的实时统计；成功返回 0
-struct sched_stat { int pid; uint32_t burst, priority, arrive; int32_t first; uint32_t finish, cpu, runs; };
+struct sched_stat {
+    int pid;
+    uint32_t burst;
+    uint32_t priority;
+    uint32_t arrive;
+    int32_t first;     // -1 表示还没运行过
+    uint32_t finish;   // 进程还在运行时为 0
+    uint32_t cpu;
+    uint32_t runs;
+};
 int fork(void);
 int waitpid(int pid, int *store);
-void exit(int error_code);
+void __noreturn exit(int error_code);
 ```
 其他约定：
 - 优先级会被子进程继承，所以父进程要在 fork 前设置；
