@@ -83,6 +83,16 @@ COW		?= 1
 ifeq ($(COW),1)
 CFLAGS	+= -DUCORE_COW
 endif
+# 【lab6 T3】调度算法开关：make SCHED=<名字> 选择 sched_init() 使用的调度类，默认 stride（指导书要求完成 Stride 后切换过去）。
+#   rr -> default_sched_class（功能模块二）   stride -> stride_sched_class（功能模块三）
+#   其他名字 xxx -> xxx_sched_class（Challenge 中新增的调度类，见 kern/schedule/）
+# 和 COW 一样，切换后要先 make clean（已编译的 .o 不会自动重编）。make grade 用默认值，两个调度类的单元测例都会注入。
+SCHED		?= stride
+ifeq ($(SCHED),rr)
+CFLAGS	+= -DSCHED_CLASS=default_sched_class
+else
+CFLAGS	+= -DSCHED_CLASS=$(SCHED)_sched_class
+endif
 # CTYPE：参与编译的源文件后缀（C 与汇编 .S）
 CTYPE	:= c S
 # 链接器及选项：

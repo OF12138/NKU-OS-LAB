@@ -48,11 +48,19 @@ void sched_class_proc_tick(struct proc_struct *proc)
 
 static struct run_queue __rq;
 
+// 【lab6 T3 2411264】调度类由 Makefile 的 SCHED 开关决定（-DSCHED_CLASS=xxx_sched_class），默认 stride_sched_class。
+// 没有经过 Makefile 编译时（例如 IDE 单独分析本文件）退回 RR。
+#ifndef SCHED_CLASS
+#define SCHED_CLASS default_sched_class
+#endif
+extern struct sched_class SCHED_CLASS;
+
 void sched_init(void)
 {
     list_init(&timer_list);
 
-    sched_class = &default_sched_class;
+    // 【lab6 T3】完成 Stride 后按指导书切换调度类；框架原来写死的是 sched_class = &default_sched_class（RR）
+    sched_class = &SCHED_CLASS;
 
     rq = &__rq;
     rq->max_time_slice = MAX_TIME_SLICE;
