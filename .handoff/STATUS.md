@@ -12,7 +12,7 @@
 | T3 | 功能模块三：Stride Scheduling 调度算法 | openfar | 12-19 | 完成 | code/kern/schedule/default_sched_stride.c, code/kern/schedule/sched.c, report/sections/T3-* |
 | T4 | 功能模块一任务三：理解调度器框架（含调度流程图） | nagilix | 12-19 | 待开始 | report/sections/T4-*, report/images/T4-* |
 | T5 | Challenge 1：其他基本调度算法（FIFO、SJF 等）与定量对比 | openfar | 12-20 | 完成 | code/kern/schedule/*, code/user/*, report/sections/T5-* |
-| T6 | Challenge 2：Linux CFS 调度算法 | lyp | 12-20 | 待开始 | code/kern/schedule/*, report/sections/T6-* |
+| T6 | Challenge 2：Linux CFS 调度算法 | lyp | 12-20 | 完成 | code/kern/schedule/*, report/sections/T6-* |
 | T7 | 整体逻辑分析；知识点与 OS 原理对应；公共章节 | nagilix | 12-20 | 待开始 | report/sections/T7-* |
 | T8 | 集成：report.md、prompt.md、最终 make grade | openfar | 12-20 | 待开始 | report/report.md, report/prompt.md |
 
