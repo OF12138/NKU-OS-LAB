@@ -122,7 +122,94 @@ def sched_compare():
     print("saved T5-sched-compare.png")
 
 
-FIGS = {"rr_queue": rr_queue, "sched_compare": sched_compare}
+# ---------------- T4：进程调度流程（时钟中断 → proc_tick → need_resched → schedule → 调度类接口） ----------------
+def sched_flow():
+    f = Fig(13.0, 14.3)
+    f.ax.set_ylim(2.3, 16.6)  # 内容的纵向范围是 2.3～16.6，画布高度与之一致，裁掉底部空白
+    S = 9.5  # 字号
+    BH = 0.78  # 两行文字的框高
+    DW, DH = 3.7, 1.05  # 菱形
+    # 左列：时钟中断路径
+    LX, LW_ = 0.5, 4.9
+    lc = LX + LW_ / 2
+
+    def lbox(y, s, h=BH):
+        f.box(LX, y - h / 2, LW_, h, s, S)
+
+    f.text(lc, 15.95, "（a）时钟中断路径", 10.5)
+    lbox(15.2, "时钟中断（每 10 ms 一次）\ntrap() → interrupt_handler()")
+    lbox(14.0, "IRQ_S_TIMER：clock_set_next_event()；ticks++")
+    f.diamond(lc, 12.75, DW, DH, "current != NULL ?", S)
+    lbox(11.05, "sched_class_proc_tick(current)\nidleproc：直接置 need_resched = 1\n其他：sched_class->proc_tick(rq, current)\nRR/Stride：time_slice--，减到 0 置 need_resched = 1", 1.55)
+    f.diamond(lc, 9.0, DW + 0.5, DH + 0.15, "trap() 返回前：来自用户态\n且 need_resched == 1 ?", S)
+    lbox(7.55, "恢复 trapframe，sret 回到原进程继续运行")
+    # 左列连线
+    f.line([(lc, 15.2 - BH / 2), (lc, 14.0 + BH / 2)])
+    f.line([(lc, 14.0 - BH / 2), (lc, 12.75 + DH / 2)])
+    f.line([(lc, 12.75 - DH / 2), (lc, 11.05 + 1.55 / 2)])
+    f.text(lc + 0.2, 12.05, "是", S, ha="left")
+    f.line([(lc, 11.05 - 1.55 / 2), (lc, 9.0 + (DH + 0.15) / 2)])
+    ym = 11.05 - 1.55 / 2 - 0.3  # “否”分支并入的位置
+    f.line([(lc - DW / 2, 12.75), (0.22, 12.75), (0.22, ym), (lc, ym)])
+    f.text(0.45, 12.95, "否", S)
+    f.line([(lc, 9.0 - (DH + 0.15) / 2), (lc, 7.55 + BH / 2)])
+    f.text(lc + 0.2, 8.2, "否", S, ha="left")
+    # 左列底部：另一个入队入口
+    f.box(LX, 4.2, LW_, 1.9, "", S, dashed=True)
+    f.text(lc, 5.15, "运行队列的另一个入口：wakeup_proc(proc)\n（do_fork 创建新进程、唤醒睡眠的进程）\nstate = PROC_RUNNABLE；\nproc != current 时 sched_class->enqueue(rq, proc)", S)
+
+    # 右列：schedule()
+    RX, RW = 6.4, 4.4
+    rc = RX + RW / 2
+
+    def rbox(y, s, h=BH):
+        f.box(RX, y - h / 2, RW, h, s, S)
+
+    f.text(rc, 15.95, "（b）schedule() 与调度类接口", 10.5)
+    rbox(15.2, "其他调用 schedule() 的地方：cpu_idle 循环、\ndo_wait 睡眠、do_exit、do_yield 等")
+    rbox(14.0, "schedule()：关中断；\ncurrent->need_resched = 0")
+    f.diamond(rc, 12.75, DW, DH, "current->state ==\nPROC_RUNNABLE ?", S)
+    rbox(11.5, "sched_class->enqueue(rq, current)\n当前进程放回运行队列")
+    rbox(10.35, "next = sched_class->pick_next(rq)\n按算法选出下一个进程（不摘下）")
+    f.diamond(rc, 9.1, DW, DH, "next != NULL ?", S)
+    rbox(7.85, "sched_class->dequeue(rq, next)\n把选中的进程从队列中取出")
+    f.box(11.15, 9.1 - BH / 2, 1.6, BH, "next =\nidleproc", S)
+    rbox(6.75, "next->runs++", 0.55)
+    f.diamond(rc, 5.6, DW, DH, "next != current ?", S)
+    rbox(4.3, "proc_run(next)：切换 satp 页表，\nswitch_to 保存/恢复上下文")
+    rbox(3.0, "开中断；从 next 上次让出 CPU 的地方继续，\n最终经 trap() 返回用户态")
+    # 右列连线
+    f.line([(rc, 15.2 - BH / 2), (rc, 14.0 + BH / 2)])
+    f.line([(rc, 14.0 - BH / 2), (rc, 12.75 + DH / 2)])
+    f.line([(rc, 12.75 - DH / 2), (rc, 11.5 + BH / 2)])
+    f.text(rc + 0.2, 12.05, "是", S, ha="left")
+    f.line([(rc + DW / 2, 12.75), (11.45, 12.75), (11.45, 10.35), (RX + RW, 10.35)])
+    f.text(rc + DW / 2 + 0.3, 12.95, "否", S)
+    f.line([(rc, 11.5 - BH / 2), (rc, 10.35 + BH / 2)])
+    f.line([(rc, 10.35 - BH / 2), (rc, 9.1 + DH / 2)])
+    f.line([(rc, 9.1 - DH / 2), (rc, 7.85 + BH / 2)])
+    f.text(rc + 0.2, 8.4, "是", S, ha="left")
+    f.line([(rc + DW / 2, 9.1), (11.15, 9.1)])
+    f.text(rc + DW / 2 + 0.2, 9.3, "否", S, ha="left")
+    f.line([(11.95, 9.1 - BH / 2), (11.95, 6.75), (RX + RW, 6.75)])
+    f.line([(rc, 7.85 - BH / 2), (rc, 6.75 + 0.55 / 2)])
+    f.line([(rc, 6.75 - 0.55 / 2), (rc, 5.6 + DH / 2)])
+    f.line([(rc, 5.6 - DH / 2), (rc, 4.3 + BH / 2)])
+    f.text(rc + 0.2, 4.9, "是", S, ha="left")
+    f.line([(rc + DW / 2, 5.6), (11.45, 5.6), (11.45, 3.0), (RX + RW, 3.0)])
+    f.text(rc + DW / 2 + 0.3, 5.8, "否", S)
+    f.line([(rc, 4.3 - BH / 2), (rc, 3.0 + BH / 2)])
+    # 左列“是”→ schedule()
+    f.line([(lc + (DW + 0.5) / 2, 9.0), (5.9, 9.0), (5.9, 14.0), (RX, 14.0)])
+    f.text(lc + (DW + 0.5) / 2 + 0.1, 9.2, "是", S, ha="left")
+    # 图例
+    f.text(0.5, 3.4, "说明：调度类 sched_class 提供 enqueue / dequeue / pick_next / proc_tick 四个接口，\n"
+                     "框架只在上述位置调用它们；need_resched 只是“需要重新调度”的标志，\n"
+                     "置位后要等到 trap() 返回用户态前或 cpu_idle 循环中才真正调用 schedule()。", S, ha="left")
+    f.save("T4-sched-flow.png")
+
+
+FIGS = {"rr_queue": rr_queue, "sched_compare": sched_compare, "sched_flow": sched_flow}
 
 if __name__ == "__main__":
     for name in (sys.argv[1:] or FIGS):
