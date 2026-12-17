@@ -209,7 +209,41 @@ def sched_flow():
     f.save("T4-sched-flow.png")
 
 
-FIGS = {"rr_queue": rr_queue, "sched_compare": sched_compare, "sched_flow": sched_flow}
+# ---------------- T7：lab6 的实现顺序（自上而下，每一层依赖上一层） ----------------
+def lab_logic():
+    f = Fig(11.0, 7.6)
+    S = 10
+    rows = [  # (左侧阶段名, 中间内容, 右侧验证方式)
+        ("前序实验", "填回 lab2～lab5 代码：物理/虚拟内存、中断、进程、系统调用、COW",
+         "make qemu 能运行用户程序"),
+        ("调度框架", "sched_class 五个接口 + run_queue；sched_init / wakeup_proc / schedule\n通过调度类操作运行队列（功能模块一任务三）",
+         "理解题，画调度流程图"),
+        ("接入框架", "alloc_proc 初始化调度字段；时钟中断调用\nsched_class_proc_tick（功能模块一任务一、二）",
+         "编译通过"),
+        ("Round Robin", "链表队列，时间片轮转；default_sched_class（功能模块二）",
+         "RR 单元测例；priority 各进程 acc 相等"),
+        ("Stride", "斜堆 + stride/步长，按优先级比例分配；sched_init 切换（功能模块三）",
+         "Stride 单元测例；acc 随优先级递增"),
+        ("Challenge", "FIFO / SJF / SRTF / PRIO / MLFQ（Challenge 1），CFS（Challenge 2）\nmake SCHED=xxx 选择",
+         "schedbench 定量对比"),
+    ]
+    y, H, G = 6.75, 0.82, 0.28
+    for i, (a, b, c) in enumerate(rows):
+        f.box(0.3, y - H, 1.7, H, a, S)
+        f.box(2.3, y - H, 5.6, H, b, 9.5)
+        f.box(8.2, y - H, 2.5, H, c, 9)
+        f.line([(2.0, y - H / 2), (2.3, y - H / 2)], arrow=False)
+        f.line([(7.9, y - H / 2), (8.2, y - H / 2)], arrow=False)
+        if i < len(rows) - 1:
+            f.line([(1.15, y - H), (1.15, y - H - G)])
+        y -= H + G
+    f.text(5.1, 7.25, "实现内容", 10.5)
+    f.text(9.45, 7.25, "验证方式", 10.5)
+    f.text(1.15, 7.25, "阶段", 10.5)
+    f.save("T7-lab-logic.png")
+
+
+FIGS = {"rr_queue": rr_queue, "sched_compare": sched_compare, "sched_flow": sched_flow, "lab_logic": lab_logic}
 
 if __name__ == "__main__":
     for name in (sys.argv[1:] or FIGS):
