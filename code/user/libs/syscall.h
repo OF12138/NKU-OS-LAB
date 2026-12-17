@@ -12,5 +12,6 @@ int sys_pgdir(void);
 int sys_gettime(void);
 /* For lab6 only */
 void sys_lab6_set_priority(uint64_t priority);
+int sys_cowctl(int64_t cmd, uintptr_t addr, uintptr_t arg, uint32_t flags);
 
 #endif /* !__USER_LIBS_SYSCALL_H__ */

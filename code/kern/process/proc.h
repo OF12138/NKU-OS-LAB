@@ -8,6 +8,17 @@
 #include <skew_heap.h>
 
 // process's state in his life cycle
+/*
+须知：uCore 中的进程状态
+
+在 uCore 操作系统中，进程在其生命周期中会经历四种基本状态：
+
+PROC_UNINIT（未初始化）：进程控制块刚被创建，尚未完成初始化
+PROC_RUNNABLE（就绪/运行）：进程已准备好运行，可能正在等待 CPU 或正在 CPU 上执行
+PROC_SLEEPING（睡眠/阻塞）：进程因等待某个事件或资源而暂时无法执行
+PROC_ZOMBIE（僵尸）：进程已执行完毕，等待父进程回收其资源
+在 schedule 函数中，只有处于 PROC_RUNNABLE 状态的进程才会被选中执行。进程状态的切换将在后续章节详细介绍。
+*/
 enum proc_state
 {
     PROC_UNINIT = 0, // uninitialized
@@ -16,6 +27,9 @@ enum proc_state
     PROC_ZOMBIE,     // almost dead, and wait parent proc to reclaim his resource
 };
 
+/*
+进程上下文, 直观地理解，可以先把它看作把所有寄存器的值都保存到内存里，稍后再原样恢复回寄存器。等该进程再次被调度时，再把这些值恢复回去，这个过程就叫做上下文的保存与恢复。实际实现中，为了避免不必要的开销，我们并不真的保存所有寄存器，而只保存足以恢复执行现场的那一部分。
+*/
 struct context
 {
     uintptr_t ra;
@@ -40,7 +54,8 @@ struct context
 
 extern list_entry_t proc_list;
 
-struct proc_struct
+//进程管理信息
+struct proc_struct 
 {
     enum proc_state state;                  // Process state
     int pid;                                // Process ID
@@ -51,13 +66,14 @@ struct proc_struct
     struct mm_struct *mm;                   // Process's memory management field
     struct context context;                 // Switch here to run process
     struct trapframe *tf;                   // Trap frame for current interrupt
-    uintptr_t pgdir;                        // the base addr of Page Directroy Table(PDT)
+    uintptr_t pgdir;                        // the base addr of Page Directroy Table(PDT)。pgdir 字段保存的就是每个进程的页表根节点的物理地址。当进行进程切换时，内核需要将下一个要运行进程的 pgdir 值加载到 satp 寄存器中，这样才能正确地切换到新的地址空间。
     uint32_t flags;                         // Process flag
     char name[PROC_NAME_LEN + 1];           // Process name
     list_entry_t list_link;                 // Process link list
     list_entry_t hash_link;                 // Process hash list
-    int exit_code;                          // exit code (be sent to parent proc)
-    uint32_t wait_state;                    // waiting state
+    
+    int exit_code;                          // exit code (be sent to parent proc)。退出码：进程“怎么结束的”。do_exit 写入，父进程 do_wait 读走（正常 exit(n) 为 n，被杀为 -E_KILLED）
+    uint32_t wait_state;                    // waiting state。等待码：进程“在等什么”。0 = 没在等；do_wait 睡眠时设为 WT_CHILD；wakeup_proc 唤醒时清零
     struct proc_struct *cptr, *yptr, *optr; // relations between processes
     struct run_queue *rq;                   // running queue contains Process
     list_entry_t run_link;                  // the entry linked in run queue
@@ -65,12 +81,45 @@ struct proc_struct
     skew_heap_entry_t lab6_run_pool;        // For lab6 only: the entry in the run pool
     uint32_t lab6_stride;                   // For lab6 only: the current stride of the process
     uint32_t lab6_priority;                 // For lab6 only: the priority of process, set by lab6_set_priority(uint32_t)
+    // ![image](../../../.vscode/image-comment/Screenshot-2026-12-03-162824.png)
 };
 
+/*
+常见标志位说明（proc_struct 里有三个“位”性质的字段，别混淆）：
+
+1) flags —— 进程标志（PF_ = Process Flag），是“位掩码”，每一位一个独立开关，用 | 置位、& 检测：
+   PF_EXITING (0x1)：进程“正在退出”。
+     - 谁置位：do_kill（别人要杀它，只贴标志不动手）；do_exit（自己已变僵尸）。
+     - 谁检查：trap() 回用户态前，看到它就 do_exit(-E_KILLED)；do_wait 睡醒后也检查；
+       do_kill 看到已置位就返回 -E_KILLED，不重复处理。
+   （uCore 原版只定义了这一位，其余 31 位暂时没用。）
+
+2) wait_state —— 等待码（WT_ = Wait Type），记录进程睡眠时“在等什么”，平时为 0：
+   WT_CHILD       (0x80000001)：在 do_wait 里等子进程退出。低位 0x1 表示“等子进程”这一种原因，
+                                 高位 WT_INTERRUPTED 表示“这个等待可以被打断”。
+   WT_INTERRUPTED (0x80000000)：本身不是一种原因，而是“可被打断”修饰位。
+     - 子进程 do_exit 时，用 wait_state == WT_CHILD 判断父进程是不是在等它，是就 wakeup_proc。
+     - do_kill 时，用 wait_state & WT_INTERRUPTED 判断目标是不是可被打断的睡眠，是就叫醒它，
+       让它醒来后看到 PF_EXITING 而退出；若没有这一位（不可打断的睡眠），kill 不会唤醒它。
+     - wakeup_proc 唤醒进程时把 wait_state 清零。
+   本实验只有 WT_CHILD 一种等待原因；后续实验加入信号量、等待队列后会有更多 WT_ 值。
+
+3) state —— 进程状态（enum proc_state，见上面），是“枚举”而不是位掩码：同一时刻只能是其中一种。
+   与上面的关系：state 回答“能不能被调度”，wait_state 回答“睡着的话在等什么”，
+   flags 回答“有没有被要求/已经开始退出”。例如 do_wait 睡眠时 state = PROC_SLEEPING 且 wait_state = WT_CHILD。
+
+其他地方定义、但常和进程一起出现的标志（只列出位置，含义见各自文件）：
+   - CLONE_VM / CLONE_THREAD（libs/unistd.h）：do_fork 的 clone_flags 参数。CLONE_VM = 子进程与父进程共享同一个 mm。
+   - SSTATUS_SPP / SSTATUS_SPIE / SSTATUS_SUM（libs/riscv.h）：保存在 tf->status 里，决定 trap 前的特权级、
+     sret 后是否开中断、S 态能否访问用户页。
+   - E_KILLED 等 E_ 前缀（libs/error.h）：错误码，不是标志位；-E_KILLED 作为退出码表示“被杀死”。
+*/
 #define PF_EXITING 0x00000001 // getting shutdown
 
 #define WT_CHILD (0x00000001 | WT_INTERRUPTED)
 #define WT_INTERRUPTED 0x80000000 // the wait state could be interrupted
+
+// ![image](../../../.vscode/image-comment/Screenshot-2026-11-19-114040.png)
 
 #define le2proc(le, member) \
     to_struct((le), struct proc_struct, member)
@@ -96,3 +145,11 @@ int do_execve(const char *name, size_t len, unsigned char *binary, size_t size);
 int do_wait(int pid, int *code_store);
 int do_kill(int pid);
 #endif /* !__KERN_PROCESS_PROC_H__ */
+
+
+
+// ![image](../../../.vscode/image-comment/Screenshot-2026-11-19-171027.png)
+
+
+// ![image](../../../.vscode/image-comment/Screenshot-2026-11-19-171149.png)
+
