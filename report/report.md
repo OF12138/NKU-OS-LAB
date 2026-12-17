@@ -14,6 +14,7 @@
 | 2413074-刘昀皓 | 实验目的、实验环境、实验整体逻辑分析、Challenge 2（用户程序的加载时机）、测试与验证、对操作系统的理解、AI 协作开发的经验 |
 
 
+
 # 一、实验目的
 
 结合 Lab 5（用户进程管理）实验指导书与核心内核模块设计，本实验的主要目的是：
@@ -81,6 +82,7 @@
 2. **接着打通从内核线程过渡到第一个用户进程的装载与降权链路（功能模块二）**。有了系统调用与异常返回机制后，紧接着要解决“内核初始化后一直处于 S 态，如何第一次进入 U 态执行用户代码”的引导难题。系统在 `proc_init()` 创建 `idleproc`（PID 0）与 `initproc`（PID 1）后，由 `init_main()` 继续派生过渡内核线程 `user_main()`（PID 2，`kernel_thread` 传入 `CLONE_VM`）并循环调用 `do_wait(0, NULL)` 阻塞等待全部用户进程退出回收。`user_main()` 借助 `KERNEL_EXECVE` 宏定位预链接在内核 `.data` 段中的用户 ELF 镜像，调用 `kernel_execve()`：由于 S 态执行 `ecall` 会陷入 M 态 OpenSBI，无法进入内核 trap 入口，故 `kernel_execve()` 将 `a0 = SYS_exec`、`a1`-`a4`（64 位参数用 `ld` 读取）及约定暗号 `a7 = 10` 装入寄存器，在 `.option norvc` 下执行 4 字节 `ebreak` 人为触发内核态 trap；`exception_handler()` 捕获后将 `epc += 4` 并调用 `syscall() -> sys_exec -> do_execve() -> load_icode()`，新建 `mm_struct` 与独立根页表，逐段解析 `ELF_PT_LOAD` 登记 VMA 并**一次性分配映射所有段物理页**（新页整页清零再拷贝文件内容，`.bss` 自然清零，**不做按需调页**），登记 1 MiB 用户栈 VMA `[USTACKTOP - USTACKSIZE, USTACKTOP)` 并**预先映射栈顶 4 页**，随后切换 `satp` 并将 `trapframe` 改写为 `epc = elf->e_entry`、`gpr.sp = USTACKTOP`、`status` 清零 `SSTATUS_SPP`/`SSTATUS_SIE` 且置位 `SSTATUS_SPIE`；最后由本组在 `trapentry.S` 中补齐的汇编函数 `kernel_execve_ret(tf, current->kstack + KSTACKSIZE)` 将位于内核栈中部的 `trapframe` 从高地址向低地址（防重叠）整体搬移至本进程内核栈最顶端，抛弃不再返回的旧内核栈帧，并跳转至 `__trapret`，借 `RESTORE_ALL` 检测到 `SPP = 0` 写入 `sscratch = kstacktop` 后执行 `sret`，完成首次从 S 态到 U 态的跃迁。
 3. **然后实现用户进程的完整复制与进程树挂载（功能模块三 + Challenge 1 COW 扩展）**。单个用户进程成功运行后，操作系统需要具备从父进程派生并发子进程的能力。Lab 4 的 `do_fork()` 只服务于共享内核空间的内核线程（`copy_mm()` 为空操作），功能模块三在此基础上补齐了用户地址空间的复制链路：`copy_mm()` 创建子进程专属 `mm_struct` 并通过 `setup_pgdir()` 建立新页表（同时拷贝 `boot_pgdir_va` 的高半区内核映射，使子进程陷入内核时仍能访问内核空间），随后调用 `dup_mmap() -> copy_range()` 按父进程的 `vma_struct` 链表复制映射。在基础模块三中（可通过 `make COW=0` 切回），`copy_range()` 逐页分配新物理页、拷贝整页数据并建立同权限 PTE 映射；在 Challenge 1（默认编译配置 `COW ?= 1`，定义 `UCORE_COW`）中，`dup_mmap()` 将 `share` 置为 `1` 改为 **Copy on Write（写时复制）**：`fork` 时不再复制数据页，而是让父子共享同一物理页并由 `page_insert()` 递增 `page_ref` 引用计数——可写页（或已有 `PTE_COW` 页）在父子页表中均清除 `PTE_W`、置位 Sv39 RSW 软件位 `PTE_COW` 并刷新父进程 TLB，只读页直接只读共享而不加 `PTE_COW`；待任一方（包括内核在 `do_wait`/`copy_to_user` 中代写用户栈）写入触发 `CAUSE_STORE_PAGE_FAULT` 时，再由 `do_pgfault() -> cow_copy_page()` 延迟分配新页拷贝（若 `page_ref == 1` 则原地恢复 `PTE_W` 复用）并直接返回重执行写指令。配合 `copy_thread()` 将子进程 `tf->gpr.a0` 设为 `0`、`set_links()` 原子维护进程链表与父子兄弟关系（`cptr`/`yptr`/`optr`）及 `wakeup_proc()` 置位可运行态，实现了“父进程返回子 PID、子进程经 `forkret` 返回 0”的标准 `fork` 语义。
 4. **最后完善进程退出、父子同步回收与时间片抢占控制（功能模块四 + `do_wait` 协同）**。进程生命周期的最后一环是资源清理与异常控制。由于进程执行退出代码时仍运行在自己的内核栈上且依赖自身 PCB 参与最后一次调度切换，无法“自己释放自己”，故必须拆分为 `do_exit()` 与父进程 `do_wait()` 两阶段配合：`do_exit()` 先禁止 `idleproc`/`initproc` 退出（直接 `panic`），若持有用户地址空间则先 `lsatp(boot_pgdir_pa)` 切回内核页表并在 `mm_count_dec(mm)` 归零后依次调用 `exit_mmap()`、`put_pgdir()`、`mm_destroy()` 彻底归还用户虚拟地址空间与页表物理页；随后在同一个关中断临界区内原子完成状态转换与关系维护——先将自身状态置为 `PROC_ZOMBIE`、写入 `exit_code` 并置位 `PF_EXITING`，接着唤醒处于 `WT_CHILD` 等待态的父进程，再把当前进程残存的子进程逐一从子链头摘下（同步清空剩余子链新头的 `yptr`）并头插过继给 `initproc`（若过继的子进程已是僵尸且 `initproc` 正处于 `WT_CHILD`，一并唤醒 `initproc`），最后调用 `schedule()` 永久让出 CPU；被唤醒的父进程在 `do_wait()` 中完成摘除哈希表与进程树链接（`unhash_proc`、`remove_links`）、释放子进程内核栈（`put_kstack`）与销毁 PCB（`kfree`）的最终收尾。与此同时，`do_yield()` 仅置位 `current->need_resched = 1` 并返回 `0`，把实际切换延迟至 `trap()` 返回用户态前的统一调度点；`do_kill()` 在关中断临界区内拒绝非法 PID 或 `idleproc`/`initproc`（返回 `-E_INVAL`），对已在退出中的进程返回 `-E_KILLED`，否则置位 `PF_EXITING` 并在目标处于 `WT_INTERRUPTED` 睡眠时唤醒它，使其在 `do_wait()` 醒来或 `trap()` 返回用户态前主动调用 `do_exit(-E_KILLED)`；而 `interrupt_handler()` 每 `TICK_NUM` 次时钟中断置位 `current->need_resched` 并在 `trap()` 返回 U 态前调用 `schedule()`，使死循环用户程序也能被公平抢占，从而完整闭合了用户进程的创建、执行、并发、抢占与消亡全链路。
+
 
 
 # 四、实验内容与实现
@@ -1105,6 +1107,7 @@ int do_kill(int pid);
 **运行末尾与验证边界。** 执行普通 `make qemu` 时，系统会在打印 `all user-mode processes have quit.` 和 `init check memory pass.` 之后触发 `initproc exit.` 的保护性 `panic`：这是因为 `init_main` 正常返回后，内核线程退出入口调用了 `do_exit`，而 `initproc` 按设计不允许退出，属于预期收尾行为而非用户测例中途失败。此外，`init_main` 中的检查能断言父子链清空、`nr_process == 2` 且全局进程链仅剩 `initproc`；但由于框架中 `kallocated()` 恒为 0，且物理空闲页相等断言已因 SLOB 分配器缓存原因在功能模块二中取消，因此 `init check memory pass.` 本身不能单独证明零内存泄漏，内存安全仍需依靠正确的 `mm` 引用计数与分阶段回收顺序来保证。
 
 
+
 ## 分支任务：gdb 调试系统调用以及返回
 
 **负责人：** 2414099-李云鹏（lyp）
@@ -1333,6 +1336,7 @@ sret  → trans_sret → 生成调用 helper_sret 并写回 PC 的 TCG 操作
 1. **为复杂调试设定明确的“完成判据”**：在双 GDB 环境下容易迷失于单步跟踪。把每阶段目标落到具体可观测的状态——进入内核核对 `priv: 0→1`、`scause = 8`、`sepc` 与入口 PC；返回用户态核对 `priv = 0`、`retpc = 0x8000a4` 以及恢复 QEMU 后客户机实际 `$pc`——能够大幅减少盲目单步。
 2. **厘清宿主与客户机的双层执行关系**：宿主机 GDB 停在 QEMU 源码时，客户机并非死锁，而是承载它的“虚拟 CPU 进程”被整体暂停了。明确谁在等待谁，才能在三个终端之间顺畅切换。
 3. **直观理解硬件（模拟器）与操作系统的边界**：阅读 QEMU 源码并单步观察后，原本抽象的“硬件自动陷入与返回”变得非常具象——模拟器用普通 C 代码维护 `env->priv`、`mstatus`、`scause`、`sepc` 与 `pc`，但**并不会**替内核保存全部通用寄存器、切换内核栈，也不会自动把 `sepc` 推进到下一条指令。正是模拟器完成的特权级与 CSR 切换，叠加 ucore 在 `SAVE_ALL`/`exception_handler`/`RESTORE_ALL` 中完成的软件现场维护，才共同构成了一次完整的系统调用闭环。
+
 
 
 ## Challenge 1：Copy on Write 与 Dirty COW
@@ -1705,6 +1709,7 @@ int cowctl(int cmd, const void *addr, uintptr_t arg, uint32_t flags);
 7. **对照数据。** 为了量化 COW 的效果，cowtest 开头增加 `fork_cost()`，两种开关下都打印 fork 用掉的页数：16 页对 8 页。
 
 
+
 ## Challenge 2：用户程序预加载时机与常用操作系统加载机制对比
 
 **负责人：** 2413074-刘昀皓
@@ -1773,6 +1778,7 @@ QEMU 的 `loader` 设备会在**客户机上电初始化阶段（早于 OpenSBI 
 1. **实验模块解耦（尚未实现块设备驱动与文件系统）**：在 ucore 递进式实验体系中，VirtIO 磁盘驱动、缓冲区管理、虚拟文件系统（VFS）与 Simple File System（SFS，支持按文件描述符分块读取 ELF 的 `load_icode_read`）被安排在后续文件系统实验（Lab 8）实现。在 Lab 5 阶段内核不具备外存读写能力，利用链接器 `--format=binary` 将用户 ELF 嵌入内核 `.data` 段，能够在零外设依赖的前提下为 `load_icode()` 提供真实完整的 ELF 二进制输入。
 2. **聚焦核心教学目标（隔离外存 I/O 与缺页调页复杂度）**：Lab 5 的核心任务是跑通 U/S 特权级双向切换（`ecall`/`sret` 与 `sscratch` 换栈）、系统调用分发、独立用户页表建立以及 `fork`/`exec`/`wait`/`exit` 进程生命周期闭环。若在此阶段同步引入异步磁盘中断、文件页缓存与按需缺页加载，一旦用户程序运行异常将难以快速区分是进程状态机错误还是底层 I/O 链路故障。
 3. **适配单镜像快速自动化评测**：评测脚本 `code/tools/grade.sh:340-442` 需要连续构建并运行 `badsegment`、`hello`、`forktest`、`spin` 等 13 个独立用户测例。借助 `-DTEST=<prog>` 编译宏与 `--gc-sections` 死段裁剪，每次评测只需重编 `proc.c` 并重链出包含单个目标用户程序的轻量 `ucore.img`，直接通过 QEMU `-device loader` 启动即可验证，省去了制作、格式化与挂载磁盘镜像文件的额外开销。
+
 
 
 # 五、测试与验证

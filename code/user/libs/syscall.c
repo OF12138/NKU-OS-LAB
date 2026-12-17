@@ -12,10 +12,7 @@ static inline int syscall(int64_t num, ...)
     va_start(ap, num);
     uint64_t a[MAX_ARGS];
     int i, ret;
-    for (i = 0; i < MAX_ARGS; i ++) 
-    {
-        a[i] = va_arg(ap, uint64_t);
-    }
+    for (i = 0; i < MAX_ARGS; i ++)   a[i] = va_arg(ap, uint64_t);
     va_end(ap);
 
     // 将参数放入 CPU 寄存器，a0 <- num，其余为可变参数
