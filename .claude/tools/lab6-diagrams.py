@@ -87,7 +87,42 @@ def rr_queue():
     f.save("T2-rr-queue.png")
 
 
-FIGS = {"rr_queue": rr_queue}
+# ---------------- T5：各调度算法在 schedbench 两个场景下的指标对比（数据为实测，单位 tick） ----------------
+def sched_compare():
+    algos = ["FIFO", "SJF", "SRTF", "RR", "PRIO", "MLFQ", "Stride"]
+    data = {  # 场景: [(平均周转, 平均等待, 平均响应), ...]，顺序同 algos
+        "场景 1：5 个作业同时到达": [(65.6, 47.2, 47.2), (37.6, 19.2, 19.2), (37.6, 19.2, 19.2), (57.6, 39.2, 9.8),
+                          (64.2, 45.8, 45.8), (61.6, 43.2, 4.0), (59.4, 41.0, 9.4)],
+        "场景 2：作业先后到达": [(55.6, 37.2, 37.2), (49.2, 30.8, 30.8), (33.6, 15.2, 1.6), (52.6, 34.2, 6.4),
+                        (58.0, 39.6, 31.6), (58.0, 39.6, 0.0), (54.4, 36.0, 3.6)],
+    }
+    metrics = ["平均周转时间", "平均等待时间", "平均响应时间"]
+    styles = [dict(facecolor="white", hatch=""), dict(facecolor="white", hatch="////"), dict(facecolor="black", hatch="")]
+    fig, axes = plt.subplots(1, 2, figsize=(11, 3.9), dpi=200, sharey=True)
+    bw = 0.27
+    for ax, (title, rows) in zip(axes, data.items()):
+        for k in range(3):
+            xs = [i + (k - 1) * bw for i in range(len(algos))]
+            vals = [r[k] for r in rows]
+            ax.bar(xs, vals, bw, edgecolor="black", linewidth=0.8, label=metrics[k], **styles[k])
+            for x, v in zip(xs, vals):
+                ax.text(x, v + 0.8, f"{v:g}", ha="center", va="bottom", fontsize=6.5, rotation=90)
+        ax.set_xticks(range(len(algos)))
+        ax.set_xticklabels(algos, fontsize=10)
+        ax.set_title(title, fontsize=11)
+        ax.set_ylim(0, 80)
+        ax.tick_params(direction="in")
+        for s in ("top", "right"):
+            ax.spines[s].set_visible(False)
+    axes[0].set_ylabel("时间（tick，1 tick = 10 ms）", fontsize=10)
+    axes[1].legend(fontsize=9, frameon=False, loc="upper right")
+    fig.tight_layout()
+    fig.savefig(OUT / "T5-sched-compare.png", facecolor="white")
+    plt.close(fig)
+    print("saved T5-sched-compare.png")
+
+
+FIGS = {"rr_queue": rr_queue, "sched_compare": sched_compare}
 
 if __name__ == "__main__":
     for name in (sys.argv[1:] or FIGS):
