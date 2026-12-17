@@ -89,6 +89,7 @@ struct proc_struct
     uint32_t sched_level;                   // MLFQ 中所在的队列级别，0 最高
     uint32_t sched_delay;                   // 本进程之后 fork 的子进程“延迟多少 tick 到达”（lab6_set_delay 设置，只影响子进程）
     uint32_t sched_wake;                    // 延迟到达的子进程在哪个 tick 被唤醒（wait_state == WT_TIMER 时有效）
+    uint64_t cfs_vruntime;                  // 【lab6 T6 Challenge 2】CFS 的虚拟运行时间（纳秒），按权重折算后的已用 CPU 时间
     // ![image](../../../.vscode/image-comment/Screenshot-2026-12-03-162824.png)
 };
 

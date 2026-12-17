@@ -94,6 +94,7 @@ static struct proc_struct *alloc_proc(void)
         proc->sched_level = 0;   // MLFQ：新进程从最高级开始
         proc->sched_delay = 0;   // 它自己 fork 的子进程默认立即到达
         proc->sched_wake = 0;
+        proc->cfs_vruntime = 0;  // 【lab6 T6 Challenge 2 2414099】CFS 在第一次入队时再按 min_vruntime 放置
     }
     return proc;
 }
